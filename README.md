@@ -39,3 +39,4 @@ Keep the Firebase project's `authDomain` from its web-app configuration; adding 
 Customer password-reset codes are delivered by the server. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in the server environment. A reset request will report an email delivery/configuration problem rather than claiming that a code was sent.
 
 # kitchkraft
+# kitchkraft
