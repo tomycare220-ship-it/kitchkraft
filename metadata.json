@@ -1,0 +1,6 @@
+{
+  "name": "KitchKraft Industries - Commercial Kitchen Equipment E-Commerce & ERP Platform",
+  "description": "Production e-commerce, ERP, CRM, GST billing, and payment verification system for KitchKraft Industries Pvt. Ltd., manufacturing commercial kitchen equipment.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

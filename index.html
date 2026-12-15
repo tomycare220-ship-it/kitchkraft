@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Commercial Kitchen Equipment in Delhi &amp; India | KitchKraft Industries</title>
+    <meta name="description" content="Search commercial kitchen equipment by product name, model, SKU or category. Browse Delhi NCR, Bihar, Jharkhand and Nepal service areas and enquire about delivery and quotations." />
+    <meta property="og:title" content="Commercial Kitchen Equipment in Delhi &amp; India | KitchKraft Industries" />
+    <meta property="og:description" content="Search commercial kitchen equipment by product name, model, SKU or category. Browse Delhi NCR, Bihar, Jharkhand and Nepal service areas and enquire about delivery and quotations." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Orbitron:wght@600;700;800&family=Philosopher:wght@700&family=Playfair+Display:wght@600;700;800;900&family=Poppins:wght@500;600;700;800;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          root.classList.add('kk-no-theme-transition');
+
+          var saved = localStorage.getItem('kitchkraft_theme_mode');
+          var snapshotRaw = localStorage.getItem('kitchkraft_theme_snapshot_v1');
+          var snapshot = null;
+          if (snapshotRaw) {
+            try {
+              snapshot = JSON.parse(snapshotRaw);
+            } catch (parseErr) {
+              snapshot = null;
+            }
+          }
+
+          var effectiveMode = 'light';
+          if (snapshot && snapshot.allowUserThemeSwitch === false) {
+            effectiveMode = snapshot.defaultTheme === 'dark' ? 'dark' : 'light';
+          } else if (saved === 'dark' || saved === 'light') {
+            effectiveMode = saved;
+          } else if (snapshot && (snapshot.mode === 'dark' || snapshot.mode === 'light')) {
+            effectiveMode = snapshot.mode;
+          }
+
+          if (effectiveMode === 'dark') {
+            root.classList.add('dark');
+            root.setAttribute('data-theme', 'dark');
+            root.style.colorScheme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.setAttribute('data-theme', 'light');
+            root.style.colorScheme = 'light';
+          }
+
+          if (snapshot && snapshot.darkVars && typeof snapshot.darkVars === 'object') {
+            var vars = snapshot.darkVars;
+            if (vars.bg) root.style.setProperty('--kk-dark-bg', vars.bg);
+            if (vars.surface) root.style.setProperty('--kk-dark-surface', vars.surface);
+            if (vars.text) root.style.setProperty('--kk-dark-text', vars.text);
+            if (vars.border) root.style.setProperty('--kk-dark-border', vars.border);
+            if (vars.accent) root.style.setProperty('--kk-dark-accent', vars.accent);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased font-['Inter',sans-serif] selection:bg-blue-600 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

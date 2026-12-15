@@ -1,0 +1,431 @@
+import React, { useEffect, useState } from 'react';
+import { CinematicHeading, CinematicSubtitle } from '../components/common/CinematicPageHeader';
+import { CinematicLogo3D } from '../components/common/CinematicLogo3D';
+import {
+  MapPin,
+  Phone,
+  Mail,
+  Clock,
+  Send,
+  CheckCircle2,
+  Building2,
+  Factory,
+  Landmark,
+} from 'lucide-react';
+import { WebsitePageContent, WebsiteSettings } from '../types';
+import { CmsPageSectionsRenderer } from '../components/common/CmsPageSectionsRenderer';
+import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProfile';
+import { KitchKraftLocatorMap } from '../components/maps/KitchKraftLocatorMap';
+import { CinematicHeroVideoLayer } from '../components/common/CinematicHeroVideoLayer';
+import { api } from '../utils/api';
+
+interface ContactViewProps {
+  settings: WebsiteSettings;
+  pageContent?: WebsitePageContent | null;
+  onNavigate?: (view: string, params?: any) => void;
+  initialCity?: string;
+}
+
+export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent, onNavigate, initialCity }) => {
+  const [formData, setFormData] = useState({
+    name: '',
+    companyName: '',
+    email: '',
+    phone: '',
+    city: '',
+    equipmentInterest: 'Commercial Kitchen Ranges & Refrigeration',
+    message: '',
+  });
+
+  const [submitted, setSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
+  const [submitError, setSubmitError] = useState('');
+
+  useEffect(() => {
+    if (initialCity) {
+      setFormData((current) => ({ ...current, city: initialCity }));
+    }
+  }, [initialCity]);
+
+  const offices = getCompanyOffices(settings);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    setSubmitError('');
+    try {
+      const result = await api.submitProductInquiry({
+        ...formData,
+        source: 'Website Inquiry',
+        requirements: formData.message,
+      });
+      setEmailDeliveryStatus(result.emailNotification?.status || 'failed');
+      setSubmitted(true);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Your enquiry could not be submitted. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const [hasCinematicBg, setHasCinematicBg] = useState(false);
+  const directEmailHref = `mailto:officekitchkraft@gmail.com?subject=${encodeURIComponent(
+    `KitchKraft website enquiry - ${formData.name}`
+  )}&body=${encodeURIComponent(
+    [
+      `Name: ${formData.name}`,
+      `Business: ${formData.companyName}`,
+      `Email: ${formData.email}`,
+      `Phone: ${formData.phone}`,
+      `City: ${formData.city}`,
+      `Equipment: ${formData.equipmentInterest}`,
+      '',
+      formData.message,
+    ].join('\n')
+  )}`;
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 space-y-10">
+      {/* Header with Official Brand Logo */}
+      <div
+        className={`relative overflow-hidden text-center max-w-4xl mx-auto space-y-3 ${
+          hasCinematicBg ? 'rounded-2xl bg-[#0B162C] px-6 py-12 text-white shadow-lg' : ''
+        }`}
+      >
+        <CinematicHeroVideoLayer pageKey="contact" onActiveChange={setHasCinematicBg} />
+        <div className="relative z-10 space-y-3 max-w-2xl mx-auto">
+          <div className="flex flex-col items-center gap-3">
+            <CinematicLogo3D
+              pageKey="contact"
+              sectionKey="contact.logo"
+              size="lg"
+              variant={hasCinematicBg ? 'white' : 'full'}
+              data-testid="contact-animated-logo"
+            />
+            <CinematicHeading
+              pageKey="contact"
+              sectionKey="contact.company_name"
+              as="div"
+              tone={hasCinematicBg ? 'dark' : 'light'}
+              data-testid="contact-company-name"
+              className={`text-lg sm:text-2xl font-black tracking-[0.08em] uppercase ${
+                hasCinematicBg ? 'text-emerald-300' : 'text-[#0B2D5C]'
+              }`}
+              text={(settings.companyName || 'KITCHKRAFT INDUSTRIES PVT. LTD.').toUpperCase()}
+            />
+          </div>
+          <span
+            className={`inline-block text-xs font-bold uppercase tracking-widest ${
+              hasCinematicBg ? 'text-emerald-300' : 'text-blue-700'
+            }`}
+          >
+            {pageContent?.badge?.trim() || 'Official Offices, Manufacturing Unit & Support'}
+          </span>
+          <CinematicHeading
+            pageKey="contact"
+            sectionKey="contact.hero"
+            as="h1"
+            tone={hasCinematicBg ? 'dark' : 'light'}
+            staggerIndex={1}
+            data-testid="contact-hero-heading"
+            className={`text-3xl sm:text-4xl font-black tracking-tight ${
+              hasCinematicBg ? 'text-white' : 'text-slate-900'
+            }`}
+            text={pageContent?.headline?.trim() || 'Contact Us — Direct Factory & Office Support'}
+          />
+          <CinematicSubtitle
+            pageKey="contact"
+            sectionKey="contact.hero"
+            tone={hasCinematicBg ? 'dark' : 'light'}
+            data-testid="contact-hero-subtitle"
+            className={`text-xs sm:text-sm ${hasCinematicBg ? 'text-slate-200' : 'text-slate-500'}`}
+            text={
+              pageContent?.subheadline?.trim() ||
+              'Our senior commercial kitchen consultants, industrial machinery engineers, and sales executives are ready to assist with turnkey blueprints, quotations, and nationwide dispatch.'
+            }
+          />
+        </div>
+      </div>
+
+      {/* 3 Separate Official Locations Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {offices.map((office, idx) => {
+          const Icon =
+            office.key === 'manufacturing'
+              ? Factory
+              : office.key === 'corporate'
+              ? Building2
+              : Landmark;
+          const badge =
+            office.key === 'manufacturing'
+              ? 'Factory & Works'
+              : office.key === 'corporate'
+              ? 'Headquarters'
+              : 'North India Office';
+          return (
+            <div
+              key={office.key}
+              className="kk-3d-card bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between space-y-3"
+            >
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+                    {badge}
+                  </span>
+                </div>
+                <CinematicHeading
+                  pageKey="contact"
+                  sectionKey="contact.offices"
+                  as="h2"
+                  tone="light"
+                  staggerIndex={idx}
+                  data-testid={`contact-office-heading-${office.key}`}
+                  className="text-sm font-black text-slate-900"
+                  text={office.heading}
+                />
+                <div className="flex items-start gap-2 text-xs text-slate-600 leading-relaxed">
+                  <MapPin className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                  <p className="whitespace-pre-line">{office.address}</p>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Interactive Google Maps Locator */}
+      <KitchKraftLocatorMap settings={settings} />
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Direct Contact Details & GST Info */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4 text-xs">
+            <CinematicHeading
+              pageKey="contact"
+              sectionKey="contact.enquiries"
+              as="h3"
+              tone="light"
+              data-testid="contact-official-details-heading"
+              className="font-bold text-slate-900 text-sm border-b border-slate-100 pb-3"
+              text="Official Contact Details"
+            />
+
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                <Phone className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <span className="text-slate-500 block font-medium">Contact Numbers (Click to Call)</span>
+                <div className="flex flex-col gap-1">
+                  <a
+                    href={toTelHref(settings.phone)}
+                    className="font-mono font-bold text-slate-900 hover:text-blue-700 text-sm transition-colors"
+                  >
+                    {settings.phone}
+                  </a>
+                  {settings.altPhone && (
+                    <a
+                      href={toTelHref(settings.altPhone)}
+                      className="font-mono font-bold text-slate-800 hover:text-blue-700 text-sm transition-colors"
+                    >
+                      {settings.altPhone}
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3 pt-3 border-t border-slate-100">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <Mail className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5 min-w-0">
+                <span className="text-slate-500 block font-medium">Official Email ID</span>
+                <a
+                  href={toMailtoHref(settings.email)}
+                  className="font-bold text-[#1e3a8a] hover:underline text-sm break-all block"
+                >
+                  {settings.email}
+                </a>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3 pt-3 border-t border-slate-100">
+              <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="text-slate-500 block font-medium">Operating Hours</span>
+                <span className="font-semibold text-slate-800">
+                  {pageContent?.businessHours?.trim() ||
+                    'Monday – Saturday: 9:00 AM to 7:30 PM IST'}
+                </span>
+              </div>
+            </div>
+
+            {pageContent?.whatsappLink &&
+              /^https?:\/\//i.test(pageContent.whatsappLink) && (
+                <div className="pt-3 border-t border-slate-100">
+                  <a
+                    href={pageContent.whatsappLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <span>Chat on Official WhatsApp</span>
+                  </a>
+                </div>
+              )}
+          </div>
+
+          <div className="bg-slate-900 text-white p-5 rounded-2xl text-xs space-y-2">
+            <span className="font-bold text-emerald-400 uppercase tracking-wider block">GST Tax Registered</span>
+            <p className="font-mono text-slate-200">GSTIN: {settings.gstin}</p>
+            <p className="font-mono text-slate-300 text-[11px]">PAN: {settings.panNumber}</p>
+            <p className="text-slate-400 text-[11px] leading-relaxed">
+              Direct factory billing with eligible Input Tax Credit (ITC) for B2B hospitality, dairy, and industrial food processing businesses across all Indian states.
+            </p>
+          </div>
+        </div>
+
+        {/* Direct Equipment Inquiry Form */}
+        <div className="lg:col-span-7 bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-xs">
+          {submitted ? (
+            <div className="p-8 text-center space-y-3">
+              {emailDeliveryStatus === 'sent' ? (
+                <>
+                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+                  <h3 className="font-bold text-slate-900 text-base">Enquiry sent successfully</h3>
+                  <p className="text-xs text-slate-500">
+                    Your enquiry was emailed to officekitchkraft@gmail.com. Our team will contact you shortly.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="font-bold text-slate-900 text-base">Enquiry saved, email not sent</h3>
+                  <p className="text-xs text-slate-500">
+                    Your enquiry was saved, but automatic email delivery is unavailable right now. Email it directly to{' '}
+                    <a href={directEmailHref} className="font-bold text-blue-700 hover:underline">
+                      officekitchkraft@gmail.com
+                    </a>
+                    .
+                  </p>
+                </>
+              )}
+              <p className="text-xs text-slate-500">
+                You may also call us directly at{' '}
+                <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
+                  {settings.phone}
+                </a>
+                .
+              </p>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+              <CinematicHeading
+                pageKey="contact"
+                sectionKey="contact.enquiries"
+                as="h3"
+                tone="light"
+                staggerIndex={1}
+                data-testid="contact-inquiry-heading"
+                className="text-sm font-bold text-slate-900 uppercase tracking-wide border-b border-slate-100 pb-3"
+                text="Send Direct Equipment Inquiry"
+              />
+              {submitError && (
+                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
+                  {submitError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Your Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Business / Hotel Name</label>
+                  <input
+                    type="text"
+                    value={formData.companyName}
+                    onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Official Email Address *</label>
+                  <input
+                    type="email"
+                    required
+                    value={formData.email}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Mobile / WhatsApp Number *</label>
+                  <input
+                    type="tel"
+                    required
+                    value={formData.phone}
+                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">City / Delivery Location *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.city}
+                    onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                    placeholder="Enter your city"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Inquiry Details &amp; Equipment List *</label>
+                <textarea
+                  required
+                  rows={4}
+                  value={formData.message}
+                  onChange={(e) => setFormData({ ...formData, message: e.target.value })}
+                  placeholder="Specify burner requirements, refrigeration capacity, exhaust ducting, or room dimensions..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="kk-3d-btn w-full py-3 bg-[#1e3a8a] text-white font-bold rounded-xl hover:bg-blue-800 flex items-center justify-center gap-2 text-xs cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                <span>{isSubmitting ? 'Transmitting...' : 'Send Message to Factory'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+
+      {/* Published Contact Page Custom Sections */}
+      <CmsPageSectionsRenderer sections={pageContent?.sections} onNavigate={onNavigate} />
+    </div>
+  );
+};
