@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -206,6 +213,55 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [getIdToken]);
 
+  // Completes Google sign-in after a full-page redirect (fallback when popups are blocked).
+  // Exchanges the Firebase ID token for our server session and notifies the app.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const redirectResult = await getRedirectResult(firebaseAuth);
+        try {
+          sessionStorage.removeItem('kk_google_redirect_pending');
+        } catch {
+          // ignore
+        }
+        if (cancelled || !redirectResult?.user) return;
+        const idToken = await redirectResult.user.getIdToken();
+        const res = await fetch('/api/auth/google', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (cancelled || !res.ok || !data?.user) {
+          setAuthError(data?.error || 'Google sign-in could not be completed. Please try again.');
+          return;
+        }
+        if (data.token) {
+          try {
+            localStorage.setItem('kk_auth_token', data.token);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        try {
+          window.dispatchEvent(
+            new CustomEvent('kk-google-redirect-authenticated', { detail: { user: data.user } })
+          );
+        } catch {
+          // ignore custom event errors in non-browser environments
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed.';
+          setAuthError(msg);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
       setFirebaseUser(user);
@@ -289,6 +345,29 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+      // Popup blocked or unsupported environment: fall back to a full-page redirect
+      // so the user can still complete Google sign-in.
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          // Mark that a redirect is in progress so the UI does not show a false error.
+          try {
+            sessionStorage.setItem('kk_google_redirect_pending', '1');
+          } catch {
+            // ignore storage errors
+          }
+          await signInWithRedirect(firebaseAuth, googleAuthProvider);
+          return null;
+        } catch (redirectErr: unknown) {
+          try {
+            sessionStorage.removeItem('kk_google_redirect_pending');
+          } catch {
+            // ignore
+          }
+          const rMsg = redirectErr instanceof Error ? redirectErr.message : String(redirectErr || 'Google sign-in failed.');
+          setAuthError(rMsg);
+          throw redirectErr;
+        }
+      }
       const msg = code === 'auth/popup-closed-by-user'
         ? 'Google sign-in popup was closed before completing.'
         : err instanceof Error

@@ -324,7 +324,7 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                   required
                   value={recipientInput}
                   onChange={(e) => setRecipientInput(e.target.value)}
-                  placeholder="officekitchkraft@gmail.com"
+                  placeholder="kitchkraftindustries@gmail.com"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-[#07834B] focus:border-[#07834B]"
                 />
               </div>

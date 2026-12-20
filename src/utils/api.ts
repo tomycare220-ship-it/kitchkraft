@@ -4515,6 +4515,20 @@ export const api = {
     return data.order;
   },
 
+  async deleteAdminOrder(
+    id: string,
+    reason?: string
+  ): Promise<{ deletedId: string; orderNumber: string }> {
+    const query = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+    const res = await fetch(`/api/orders/${encodeURIComponent(id)}${query}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to delete order');
+    return data;
+  },
+
   // --- Unified User Profile & Photo Management API (All Authenticated Roles) ---
   async getMyProfile(): Promise<{ profile: UnifiedUserProfile; activity: UserActivityLogEntry[] }> {
     const res = await fetch('/api/profile/me', {

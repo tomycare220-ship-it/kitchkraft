@@ -10007,7 +10007,7 @@
       "role": "sales_manager",
       "designation": "Sales Manager",
       "department": "Commercial Kitchen Sales & CRM",
-      "passwordHash": "scrypt:8b51301331cd720c82a8135a90d632ea:d1f42a7a1e4186748e461022184983d0f2060422e8fee93faded34b336f7cf1397e39b01a71d62075648c043553a2e870e3c88c0f4599f02692d47d11496093e",
+      "passwordHash": "scrypt:cd1758d1ada4359ffbfd25f5960a8d1c:8bd64ac5b057f6ef568524601209156336b9bea891759273c42f9914c40f4712421a63c1c09640ca1ceeeeec0b684bfa53d9e6ac6615449e785930e63354adbb",
       "isActive": true,
       "customPermissions": [],
       "restrictedModules": [],
@@ -10025,7 +10025,7 @@
       "role": "accountant",
       "designation": "Accounts",
       "department": "Accounts, Billing & ERP",
-      "passwordHash": "scrypt:c1e8b13ee822e0ca55da6401cb6bcc3c:3879f3042603e1c27c112e27ef34a25774b1dd951a7d2bcab2d275cc6548aa012692f7ac55a9972d1deb05d861bd1199e826c67747d3864ad6fd38de360599f8",
+      "passwordHash": "scrypt:50e67555bd96d613627fd42c0fd3e555:421d7f5d7cfafa55ba368a9da61a067a70a399932305784c2ccbf3839924962845e385476a7ed4922fc29d34ee9e625aa56b1c451a15a46461984105e28e6114",
       "isActive": true,
       "customPermissions": [],
       "restrictedModules": [],
@@ -22029,7 +22029,7 @@
   ],
   "inquiryEmailSettings": {
     "enabled": true,
-    "recipientEmail": "officekitchkraft@gmail.com",
+    "recipientEmail": "kitchkraftindustries@gmail.com",
     "updatedAt": "2026-12-11T12:47:23.974Z",
     "updatedBy": "Website Configuration"
   },

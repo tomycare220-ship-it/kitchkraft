@@ -2750,6 +2750,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onOrderUpdated={(updatedOrder) => {
                 setOrders((prev) => upsertOrderInList(prev, updatedOrder));
               }}
+              onOrderDeleted={(deletedOrderId) => {
+                setOrders((prev) => prev.filter((o) => o.id !== deletedOrderId));
+              }}
               onOpenInvoice={(inv) => {
                 setSelectedInvoice(inv);
                 setIsInvoiceModalOpen(true);

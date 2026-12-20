@@ -151,6 +151,28 @@ describe('recordManagement pure logic', () => {
     assert.equal(archOnly.items[0].id, '4');
   });
 
+  it('allows permanent deletion of sales orders without a linked invoice but blocks linked orders', () => {
+    const unlinkedOrder = { id: 'ord-1', orderNumber: 'KK-ORD-2026-01', orderStatus: 'Pending Payment' };
+    const unlinkedPolicy = evaluateDeletePolicy('order', unlinkedOrder, []);
+    assert.equal(unlinkedPolicy.allowPermanentDelete, true);
+    assert.equal(unlinkedPolicy.recommendedAction, 'delete');
+    assert.equal(unlinkedPolicy.requireReason, false);
+
+    const linkedOrder = { ...unlinkedOrder, orderStatus: 'Confirmed', invoiceNumber: 'KK/INV/2026-27/0001' };
+    const linkedPolicy = evaluateDeletePolicy('order', linkedOrder, [
+      {
+        entityType: 'GST Invoice',
+        count: 1,
+        references: ['KK/INV/2026-27/0001'],
+        blocksHardDelete: true,
+        message: 'Linked to GST Invoice KK/INV/2026-27/0001.',
+      },
+    ]);
+    assert.equal(linkedPolicy.allowPermanentDelete, false);
+    assert.equal(linkedPolicy.recommendedAction, 'cancel');
+    assert.equal(linkedPolicy.requireReason, true);
+  });
+
   it('maps RBAC permissions strictly per entity type and action', () => {
     assert.deepEqual(getRequiredPermissionsForRecordAction('invoice', 'cancel'), ['invoices.cancel']);
     assert.deepEqual(getRequiredPermissionsForRecordAction('expense', 'edit'), ['expenses.manage']);

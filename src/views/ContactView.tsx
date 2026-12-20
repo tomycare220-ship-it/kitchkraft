@@ -11,6 +11,8 @@ import {
   Building2,
   Factory,
   Landmark,
+  Navigation,
+  ExternalLink,
 } from 'lucide-react';
 import { WebsitePageContent, WebsiteSettings } from '../types';
 import { CmsPageSectionsRenderer } from '../components/common/CmsPageSectionsRenderer';
@@ -25,6 +27,18 @@ interface ContactViewProps {
   onNavigate?: (view: string, params?: any) => void;
   initialCity?: string;
 }
+
+// Company location as confirmed so far — no exact street address invented.
+const COMPANY_MAP_LOCATION = 'Jandaha, Vaishali, Bihar, India';
+const COMPANY_MAP_EMBED_URL = `https://maps.google.com/maps?q=${encodeURIComponent(
+  COMPANY_MAP_LOCATION
+)}&t=&z=13&ie=UTF8&iwloc=&output=embed`;
+const COMPANY_MAP_DIRECTIONS_URL = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+  COMPANY_MAP_LOCATION
+)}`;
+const COMPANY_MAP_LARGER_URL = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+  COMPANY_MAP_LOCATION
+)}`;
 
 export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent, onNavigate, initialCity }) => {
   const [formData, setFormData] = useState({
@@ -70,7 +84,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
   };
 
   const [hasCinematicBg, setHasCinematicBg] = useState(false);
-  const directEmailHref = `mailto:officekitchkraft@gmail.com?subject=${encodeURIComponent(
+  const directEmailHref = `mailto:kitchkraftindustries@gmail.com?subject=${encodeURIComponent(
     `KitchKraft website enquiry - ${formData.name}`
   )}&body=${encodeURIComponent(
     [
@@ -200,6 +214,68 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
       {/* Interactive Google Maps Locator */}
       <KitchKraftLocatorMap settings={settings} />
 
+      {/* Company Location — Jandaha, Vaishali, Bihar */}
+      <section
+        className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
+        aria-labelledby="contact-company-location-heading"
+        data-testid="contact-company-map-section"
+      >
+        <div className="p-5 sm:p-6 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                Company Location
+              </span>
+              <h2
+                id="contact-company-location-heading"
+                className="text-lg font-black text-slate-900"
+              >
+                KitchKraft Industries Pvt. Ltd. — Jandaha, Vaishali, Bihar
+              </h2>
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                Jandaha, Vaishali, Bihar, India
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5 shrink-0">
+            <a
+              href={COMPANY_MAP_DIRECTIONS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1e3a8a] hover:bg-blue-800 text-white text-xs font-bold transition-colors"
+              aria-label="Get directions to KitchKraft Industries in Jandaha, Vaishali, Bihar on Google Maps"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span>Get Directions</span>
+            </a>
+            <a
+              href={COMPANY_MAP_LARGER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold transition-colors"
+              aria-label="View a larger Google Map of Jandaha, Vaishali, Bihar"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>View Larger Map</span>
+            </a>
+          </div>
+        </div>
+        <div className="w-full h-[280px] sm:h-[340px] lg:h-[400px] bg-slate-100">
+          <iframe
+            title="Google Map — KitchKraft Industries Pvt. Ltd., Jandaha, Vaishali, Bihar"
+            src={COMPANY_MAP_EMBED_URL}
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+            allowFullScreen
+            className="w-full h-full border-0 block"
+            data-testid="contact-company-map-iframe"
+          />
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Direct Contact Details & GST Info */}
         <div className="lg:col-span-5 space-y-4">
@@ -301,7 +377,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
                   <h3 className="font-bold text-slate-900 text-base">Enquiry sent successfully</h3>
                   <p className="text-xs text-slate-500">
-                    Your enquiry was emailed to officekitchkraft@gmail.com. Our team will contact you shortly.
+                    Your enquiry was emailed to kitchkraftindustries@gmail.com. Our team will contact you shortly.
                   </p>
                 </>
               ) : (
@@ -310,7 +386,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                   <p className="text-xs text-slate-500">
                     Your enquiry was saved, but automatic email delivery is unavailable right now. Email it directly to{' '}
                     <a href={directEmailHref} className="font-bold text-blue-700 hover:underline">
-                      officekitchkraft@gmail.com
+                      kitchkraftindustries@gmail.com
                     </a>
                     .
                   </p>

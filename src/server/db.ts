@@ -193,6 +193,7 @@ import type {
 } from '../types';
 import {
   DEFAULT_INQUIRY_EMAIL_SETTINGS,
+  DEFAULT_INQUIRY_RECIPIENT_EMAIL,
   normalizeInquiryEmailSettings,
   validateAndUpdateInquiryEmailSettings,
 } from '../utils/inquiryEmail.ts';
@@ -469,9 +470,17 @@ function hashEmployeePasswordScrypt(password: string): string {
 
 const DEVELOPMENT_SEED_PASSWORDS = {
   super_admin: 'Kki@12345678900',
-  sales_manager: 'Sales@KitchKraft2026',
-  accountant: 'Accounts@KitchKraft2026',
+  sales_manager: 'sales@2026',
+  accountant: 'accountent@2026',
 } as const;
+
+// Previous default seed passwords for Sales Manager & Accountant. Stored accounts
+// still holding one of these hashes are transparently upgraded to the current seed
+// password on startup (while their phone numbers / login identifiers stay unchanged).
+const LEGACY_SEED_PASSWORDS_BY_ID: Record<string, string[]> = {
+  'emp-sales-01': ['Sales@KitchKraft2026'],
+  'emp-acct-01': ['Accounts@KitchKraft2026'],
+};
 
 function getSeedEmployeePasswords() {
   const configured = {
@@ -517,27 +526,27 @@ function migrateDefaultSeedEmployeePasswords(
   defaults: EmployeeAccount[],
   configuredPasswords: ReturnType<typeof getSeedEmployeePasswords>
 ): EmployeeAccount[] {
-  const legacyPasswordById: Record<string, string> = {
-    'emp-super-01': DEVELOPMENT_SEED_PASSWORDS.super_admin,
-    'emp-sales-01': DEVELOPMENT_SEED_PASSWORDS.sales_manager,
-    'emp-acct-01': DEVELOPMENT_SEED_PASSWORDS.accountant,
-  };
   const defaultById = new Map(defaults.map((employee) => [employee.id, employee]));
-  const passwordById: Record<string, string> = {
-    'emp-super-01': configuredPasswords.super_admin,
-    'emp-sales-01': configuredPasswords.sales_manager,
-    'emp-acct-01': configuredPasswords.accountant,
-  };
 
   return employees.map((employee) => {
-    const legacyPassword = legacyPasswordById[employee.id];
     const seededDefault = defaultById.get(employee.id);
-    if (!legacyPassword || !seededDefault || !verifyEmployeePasswordScrypt(legacyPassword, employee.passwordHash)) {
+    if (!seededDefault) {
       return employee;
     }
+    const legacyPasswords = LEGACY_SEED_PASSWORDS_BY_ID[employee.id] || [];
+    const holdsLegacySeed = legacyPasswords.some((legacy) =>
+      verifyEmployeePasswordScrypt(legacy, employee.passwordHash)
+    );
+    if (!holdsLegacySeed) {
+      return employee;
+    }
+    // Only upgrade when the stored hash is still an untouched default seed hash —
+    // custom passwords set later by the employee are never overwritten.
     return { ...employee, passwordHash: seededDefault.passwordHash };
   });
 }
+
+
 
 function verifyEmployeePasswordScrypt(password: string, storedHash: string): boolean {
   if (!storedHash || !password) return false;
@@ -1163,6 +1172,7 @@ class PersistentDatabase {
           );
         }
         this.migrateAdminRoleAccounts();
+        this.migrateInquiryEmailRecipient();
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
@@ -1170,6 +1180,7 @@ class PersistentDatabase {
         await this.persist();
       } else {
         this.migrateAdminRoleAccounts();
+        this.migrateInquiryEmailRecipient();
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
@@ -1180,6 +1191,7 @@ class PersistentDatabase {
       console.error('[DB] Failed to load disk database, using defaults:', err);
       this.data = this.getDefaultData();
       this.migrateAdminRoleAccounts();
+      this.migrateInquiryEmailRecipient();
       this.ensureTestimonialsHydrated();
       this.hydrateOrderTrackingFields();
       await this.hydrateInvoiceQrCodesAndDefaultTemplate();
@@ -1258,6 +1270,22 @@ class PersistentDatabase {
           sessionRec.phone = cfg.mobile;
         }
       }
+    }
+  }
+
+  /**
+   * Upgrades the stored inquiry notification recipient from the legacy default
+   * (officekitchkraft@gmail.com) to the current official recipient
+   * (kitchkraftindustries@gmail.com). Admin-customized recipients are preserved.
+   */
+  private migrateInquiryEmailRecipient(): void {
+    const stored = this.data.inquiryEmailSettings;
+    if (!stored || typeof stored.recipientEmail !== 'string') return;
+    if (stored.recipientEmail.trim().toLowerCase() === 'officekitchkraft@gmail.com') {
+      this.data.inquiryEmailSettings = {
+        ...stored,
+        recipientEmail: DEFAULT_INQUIRY_RECIPIENT_EMAIL,
+      };
     }
   }
 
@@ -5855,6 +5883,8 @@ class PersistentDatabase {
     const effectivePermissions = resolveEffectivePermissions(emp.role, emp.customPermissions, emp.revokedPermissions);
     const timeoutMins = Math.max(15, Number(process.env.ADMIN_SESSION_TIMEOUT_MINUTES) || 480);
     const expiresAt = new Date(Date.now() + timeoutMins * 60 * 1000).toISOString();
+
+
 
     const isCoreAdminAccount =
       emp.id === 'emp-super-01' || emp.id === 'emp-sales-01' || emp.id === 'emp-acct-01';
@@ -15152,6 +15182,45 @@ class PersistentDatabase {
     await this.addAuditLog(actorName, actorRole, 'ORDER_CANCELLED', 'Order', order.id, `Cancelled Order ${order.orderNumber}: ${reason.trim()}`);
     await this.persist();
     return order;
+  }
+
+  public async deleteAdminOrder(
+    orderId: string,
+    reason = '',
+    actorName = 'Sales Manager',
+    actorRole = 'sales_manager'
+  ): Promise<{ deletedId: string; orderNumber: string }> {
+    const idx = this.data.orders.findIndex((o) => o.id === orderId);
+    if (idx < 0) throw new Error('Order not found.');
+    const order = this.data.orders[idx];
+    const linkSummary = this.getRecordLinkSummary('order', orderId);
+    if (linkSummary && !linkSummary.allowPermanentDelete) {
+      throw new Error(
+        `Order ${order.orderNumber} is linked to GST Invoice ${order.invoiceNumber || ''} and cannot be permanently deleted. Cancel the order instead to preserve statutory billing records.`
+      );
+    }
+    this.data.orders.splice(idx, 1);
+    this.recordEntityHistory({
+      entityType: 'order',
+      entityId: order.id,
+      recordLabel: order.orderNumber,
+      action: 'deleted',
+      actorName,
+      actorRole,
+      reason: reason.trim() || undefined,
+      summary: `Permanently deleted sales order ${order.orderNumber} (${order.customer.fullName})`,
+      changes: [],
+    });
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      'ORDER_DELETED',
+      'Order',
+      order.id,
+      `Deleted sales order ${order.orderNumber}${reason.trim() ? ` — Reason: ${reason.trim()}` : ''}`
+    );
+    await this.persist();
+    return { deletedId: order.id, orderNumber: order.orderNumber };
   }
 }
 

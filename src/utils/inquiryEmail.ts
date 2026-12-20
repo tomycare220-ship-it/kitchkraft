@@ -1,6 +1,6 @@
 import { InquiryEmailPayloadSnapshot, InquiryEmailSettings } from '../types';
 
-export const DEFAULT_INQUIRY_RECIPIENT_EMAIL = 'officekitchkraft@gmail.com';
+export const DEFAULT_INQUIRY_RECIPIENT_EMAIL = 'kitchkraftindustries@gmail.com';
 
 export const DEFAULT_INQUIRY_EMAIL_SETTINGS: InquiryEmailSettings = {
   enabled: true,
@@ -51,7 +51,7 @@ export function validateRecipientEmail(email: unknown): {
     return {
       valid: false,
       normalized: '',
-      error: 'Please enter a valid email address (for example, officekitchkraft@gmail.com).',
+      error: 'Please enter a valid email address (for example, kitchkraftindustries@gmail.com).',
     };
   }
   return { valid: true, normalized };

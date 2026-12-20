@@ -62,6 +62,10 @@ const distDir = path.resolve(rootDir, 'dist');
 
 const app = express();
 app.disable('x-powered-by');
+// Render (and most managed hosts) terminate TLS at a reverse proxy and forward the real
+// client address in X-Forwarded-For. Trust the first proxy hop so `req.ip` (used by the
+// auth rate limiter and login audit logs) reflects the real visitor instead of the proxy IP.
+app.set('trust proxy', 1);
 
 // Global HTTP security headers (iframe-safe for AI Studio preview while hardening browsers against MIME sniffing & referrer leakage)
 app.use((req, res, next) => {
@@ -3134,6 +3138,22 @@ app.post('/api/orders/:id/cancel', requirePermission('orders.manage'), async (re
       session?.role || 'sales_manager'
     );
     res.json({ success: true, order });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/orders/:id', requirePermission('orders.manage'), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const reason = String(req.query.reason || req.body?.reason || '');
+    const result = await db.deleteAdminOrder(
+      req.params.id,
+      reason,
+      session?.name || 'Sales Manager',
+      session?.role || 'sales_manager'
+    );
+    res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

@@ -326,17 +326,31 @@ export function evaluateDeletePolicy(
   }
 
   if (entityType === 'order') {
+    if (hasBlockingLinks) {
+      return {
+        entityType,
+        entityId,
+        recordLabel,
+        links,
+        totalLinkedCount,
+        recommendedAction: 'cancel',
+        allowPermanentDelete: false,
+        requireReason: true,
+        policyExplanation:
+          'This sales order is linked to a GST Invoice and cannot be permanently deleted to preserve statutory billing records. Cancel the order with a reason instead.',
+      };
+    }
     return {
       entityType,
       entityId,
       recordLabel,
       links,
       totalLinkedCount,
-      recommendedAction: 'cancel',
-      allowPermanentDelete: false,
-      requireReason: true,
+      recommendedAction: 'delete',
+      allowPermanentDelete: true,
+      requireReason: false,
       policyExplanation:
-        'Customer sales orders cannot be permanently deleted. Cancel the order with a reason to preserve payment proofs, invoice references, and timeline history.',
+        'This sales order has no linked GST Invoice and can be permanently deleted with an audit trail. Prefer Cancel to keep a cancellation record, or Delete to remove it from the database entirely.',
     };
   }
 

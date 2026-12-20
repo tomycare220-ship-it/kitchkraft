@@ -9,7 +9,10 @@ export function getAuthErrorMessage(error: unknown): string {
   }
   if (code === 'auth/unauthorized-domain') {
     const hostname = typeof window === 'undefined' ? 'this domain' : window.location.hostname;
-    return `Google sign-in is not enabled for ${hostname}. Add this domain in Firebase Console under Authentication > Settings > Authorized domains.`;
+    const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+    return isLocal
+      ? `Google sign-in is not enabled for ${hostname} in Firebase. Add "localhost" under Firebase Console → Authentication → Settings → Authorized domains (or test on kitchkraft.in).`
+      : `Google sign-in is not enabled for ${hostname}. Add this domain in Firebase Console under Authentication > Settings > Authorized domains.`;
   }
   if (code === 'auth/operation-not-allowed') {
     return 'This sign-in method is disabled in Firebase Authentication settings.';

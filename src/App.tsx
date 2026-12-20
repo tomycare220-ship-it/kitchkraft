@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { lazy, Suspense, useState, useEffect, useCallback } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle2, AlertCircle, Info, X, AlertTriangle } from 'lucide-react';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
@@ -968,6 +968,21 @@ export default function App() {
       showToast(`Welcome back, ${user.name}! Your Cart, Wishlist and Compare lists are synced.`, 'success');
     }
   };
+
+  // Adopt the customer session completed by the Google redirect fallback flow
+  // (used when the sign-in popup was blocked by the browser).
+  const handleUserAuthenticatedRef = useRef(handleUserAuthenticated);
+  handleUserAuthenticatedRef.current = handleUserAuthenticated;
+  useEffect(() => {
+    const onGoogleRedirectAuth = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.user) {
+        void handleUserAuthenticatedRef.current(detail.user as UserSession);
+      }
+    };
+    window.addEventListener('kk-google-redirect-authenticated', onGoogleRedirectAuth);
+    return () => window.removeEventListener('kk-google-redirect-authenticated', onGoogleRedirectAuth);
+  }, []);
 
   const handleAdminAuthenticated = (adminUser: UserSession) => {
     setCurrentUser(adminUser);

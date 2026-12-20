@@ -16,6 +16,7 @@ import {
   Save,
   Loader2,
   ClipboardList,
+  Trash2,
 } from 'lucide-react';
 import { Invoice, Order, OrderEmailNotification, OrderStatus } from '../../types';
 import { api } from '../../utils/api';
@@ -43,6 +44,7 @@ interface OrderManagementPanelProps {
   canManageInvoices: boolean;
   adminName: string;
   onOrderUpdated: (updatedOrder: Order) => void;
+  onOrderDeleted?: (deletedOrderId: string) => void;
   onOpenInvoice: (invoice: Invoice) => void;
   onShowBanner: (message: string, type?: 'success' | 'error') => void;
 }
@@ -89,6 +91,7 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
   canManageInvoices,
   adminName,
   onOrderUpdated,
+  onOrderDeleted,
   onOpenInvoice,
   onShowBanner,
 }) => {
@@ -131,8 +134,9 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
   const [editDetailsInitial, setEditDetailsInitial] = useState('');
   const [savingDetails, setSavingDetails] = useState(false);
 
-  // Controlled Cancel & Record Audit History Drawer
+  // Controlled Cancel, Permanent Delete & Record Audit History Drawer
   const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
+  const [deleteTargetOrder, setDeleteTargetOrder] = useState<Order | null>(null);
   const [historyOrder, setHistoryOrder] = useState<Order | null>(null);
 
   // Timeline & Email Log Drawer State
@@ -290,6 +294,26 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
     const updated = await api.cancelAdminOrder(cancelTargetOrder.id, reason);
     onOrderUpdated(updated);
     onShowBanner(`Order #${updated.orderNumber} cancelled with documented reason.`, 'success');
+  };
+
+  const handleConfirmDeleteOrder = async (action: ConfirmRecordActionType, reason: string) => {
+    if (!deleteTargetOrder) return;
+    if (action !== 'delete') {
+      // Policy blocks hard delete when linked to an invoice — fall back to controlled cancel.
+      const updated = await api.cancelAdminOrder(
+        deleteTargetOrder.id,
+        reason || 'Order cancelled instead of deletion'
+      );
+      onOrderUpdated(updated);
+      onShowBanner(
+        `Order #${updated.orderNumber} could not be permanently deleted (linked to an invoice) and was cancelled instead.`,
+        'success'
+      );
+      return;
+    }
+    const result = await api.deleteAdminOrder(deleteTargetOrder.id, reason);
+    onOrderDeleted?.(result.deletedId);
+    onShowBanner(`Order #${result.orderNumber} permanently deleted.`, 'success');
   };
 
   const handleSelectTargetStatus = (next: OrderStatus) => {
@@ -662,6 +686,18 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                             >
                               <Ban className="w-3 h-3" />
                               <span>Cancel</span>
+                            </button>
+                          )}
+
+                          {canManageOrders && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTargetOrder(ord)}
+                              className="px-2 py-1 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                              title="Delete Order"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
                             </button>
                           )}
 
@@ -1231,6 +1267,17 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
         recordLabel={cancelTargetOrder?.orderNumber || ''}
         preferredMode="cancel"
         onConfirm={handleConfirmCancelOrder}
+      />
+
+      {/* Permanent Delete Order Confirm Modal */}
+      <RecordActionConfirmModal
+        isOpen={Boolean(deleteTargetOrder)}
+        onClose={() => setDeleteTargetOrder(null)}
+        entityType="order"
+        entityId={deleteTargetOrder?.id || ''}
+        recordLabel={deleteTargetOrder?.orderNumber || ''}
+        preferredMode="delete"
+        onConfirm={handleConfirmDeleteOrder}
       />
 
       {/* Order Record Field Diff Audit History Drawer */}

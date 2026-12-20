@@ -10,14 +10,14 @@ import {
   validateRecipientEmail,
 } from './inquiryEmail';
 
-test('default inquiry notification recipient is officekitchkraft@gmail.com and enabled by default', () => {
-  assert.equal(DEFAULT_INQUIRY_RECIPIENT_EMAIL, 'officekitchkraft@gmail.com');
+test('default inquiry notification recipient is kitchkraftindustries@gmail.com and enabled by default', () => {
+  assert.equal(DEFAULT_INQUIRY_RECIPIENT_EMAIL, 'kitchkraftindustries@gmail.com');
   assert.equal(DEFAULT_INQUIRY_EMAIL_SETTINGS.enabled, true);
-  assert.equal(DEFAULT_INQUIRY_EMAIL_SETTINGS.recipientEmail, 'officekitchkraft@gmail.com');
+  assert.equal(DEFAULT_INQUIRY_EMAIL_SETTINGS.recipientEmail, 'kitchkraftindustries@gmail.com');
 
   const normalized = normalizeInquiryEmailSettings(undefined);
   assert.equal(normalized.enabled, true);
-  assert.equal(normalized.recipientEmail, 'officekitchkraft@gmail.com');
+  assert.equal(normalized.recipientEmail, 'kitchkraftindustries@gmail.com');
 });
 
 test('validateRecipientEmail enforces valid email addresses and blocks header injection', () => {
