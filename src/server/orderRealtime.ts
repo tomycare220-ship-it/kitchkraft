@@ -144,7 +144,14 @@ export class OrderRealtimeHub {
   }
 
   public broadcast(event: OrderRealtimeEvent): void {
-    const orderOwnerEmail = String(event.order?.customer?.email || '').trim().toLowerCase();
+    const orderOwnerEmail = String(
+      event.order?.customer?.email ||
+        (event as any).invoice?.email ||
+        event.customerEmail ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
     const serialized = JSON.stringify(event);
 
     for (const [ws, client] of this.clients.entries()) {

@@ -47,7 +47,8 @@ const OFFICE_COORDS: Record<
   { position: { lat: number; lng: number }; badge: string; pinBg: string; pinBorder: string; zoom: number }
 > = {
   manufacturing: {
-    position: { lat: 25.7161, lng: 85.5125 },
+    // Official Google Business Profile listing: Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505
+    position: { lat: 25.7113034, lng: 85.6105586 },
     badge: 'Factory & Works',
     pinBg: '#1e3a8a',
     pinBorder: '#0f172a',
@@ -424,12 +425,36 @@ export const KitchKraftLocatorMap: React.FC<{ settings: WebsiteSettings }> = ({ 
             </div>
           </APIProvider>
         ) : (
-          <div className="h-[320px] rounded-xl border border-dashed border-slate-300 bg-slate-100 flex flex-col items-center justify-center p-6 text-center space-y-2">
-            <MapPin className="w-8 h-8 text-slate-400" />
-            <p className="text-sm font-bold text-slate-700">Interactive Map Ready</p>
-            <p className="text-xs text-slate-500 max-w-md">
-              Configure <code className="font-mono text-slate-700">VITE_GOOGLE_MAPS_API_KEY</code> to display the live Google Maps view of KitchKraft Industries&apos; Manufacturing Unit, Corporate Office, and New Delhi Branch.
-            </p>
+          <div className="space-y-3">
+            <div className="w-full h-[340px] sm:h-[420px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+              <iframe
+                title="Google Map — KitchKraft Industries, Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505"
+                src={`https://maps.google.com/maps?q=${encodeURIComponent(
+                  'KitchKraft Industries- Commercial Kitchen Equipment Manufacturer, Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505'
+                )}&t=&z=16&ie=UTF8&iwloc=&output=embed`}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                allowFullScreen
+                className="w-full h-full border-0 block"
+                data-testid="contact-locator-map-iframe"
+              />
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                <span className="font-bold text-slate-900">Factory &amp; Works:</span> Vijay Chowk, Purbi, Harprasad, Hazrat&nbsp;Jandaha, Bihar 844505
+              </p>
+              <a
+                href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                  'KitchKraft Industries- Commercial Kitchen Equipment Manufacturer, Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505'
+                )}&destination_place_id=ChIJg8iFzgR57jkRLpJfBL-tl8w`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1e3a8a] hover:bg-blue-800 text-white text-xs font-bold transition-colors shrink-0"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>Get Directions to Factory</span>
+              </a>
+            </div>
           </div>
         )}
       </div>

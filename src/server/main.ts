@@ -1846,16 +1846,34 @@ app.post('/api/payments/verify', requirePermission('payments.verify'), async (re
       return;
     }
 
-    if (result.order) {
-      orderRealtimeHub.broadcast({
-        type: 'order:updated',
-        order: result.order,
-        actorName: session?.name || 'Accounts Operator',
-        timestamp: new Date().toISOString(),
+    // CRITICAL SYNC FIX: the legacy approval above flips the order flag only.
+    // Reconcile the central ledger so the linked invoice, customer payment
+    // history and receipt section all show the same Confirmed / Paid state.
+    let reconciledOrder = result.order;
+    let reconciledInvoice: any;
+    if (result.order && action === 'approve') {
+      const reconciled = await db.centralPayments.ensureVerifiedOrderTransaction(result.order.id, {
+        utrReference: result.order.paymentProof?.utrNumber,
+        verifiedBy: session?.name || 'Accounts Operator',
+        verifiedByRole: session?.role || 'accountant',
+        remark: adminNotes || undefined,
       });
+      reconciledOrder = reconciled.order || result.order;
+      reconciledInvoice = reconciled.invoice;
     }
 
-    res.json({ success: true, order: result.order });
+    if (reconciledOrder) {
+      orderRealtimeHub.broadcast({
+        type: action === 'approve' ? 'payment:verified' : 'payment:rejected',
+        order: reconciledOrder,
+        invoice: reconciledInvoice,
+        actorName: session?.name || 'Accounts Operator',
+        customerEmail: reconciledOrder.customer?.email,
+        timestamp: new Date().toISOString(),
+      } as any);
+    }
+
+    res.json({ success: true, order: reconciledOrder, invoice: reconciledInvoice });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1897,11 +1915,12 @@ app.put('/api/orders/:id/status', requirePermission('orders.manage'), async (req
     }
 
     orderRealtimeHub.broadcast({
-      type: 'order:status_changed',
+      type: status === 'Delivered' || status === 'Dispatched' ? 'delivery:updated' : 'order:status_changed',
       order: result.order,
       statusEntry: result.statusEntry,
       emailNotification: result.emailNotification,
       actorName,
+      customerEmail: result.order.customer?.email,
       timestamp: new Date().toISOString(),
     });
 
@@ -5322,6 +5341,7 @@ app.post('/api/planner/designs', requireAuthenticatedUser, async (req, res) => {
       items,
       customShapes,
       utilityRoutes,
+      drawings,
       layers,
       snapSettings,
       versionNote,
@@ -5356,6 +5376,7 @@ app.post('/api/planner/designs', requireAuthenticatedUser, async (req, res) => {
         items: Array.isArray(items) ? items : [],
         customShapes: Array.isArray(customShapes) ? customShapes : [],
         utilityRoutes: Array.isArray(utilityRoutes) ? utilityRoutes : [],
+        drawings: Array.isArray(drawings) ? drawings : [],
         layers: Array.isArray(layers) ? layers : undefined,
         snapSettings,
         wallFinishId,
@@ -5993,7 +6014,7 @@ app.patch(
 
 app.delete(
   '/api/admin/administration/staff/:id',
-  requireAdminAuth,
+  requirePermission('admin_staff.manage'),
   async (req, res) => {
     try {
       const session = (req as any).authSession;
@@ -6001,6 +6022,169 @@ app.delete(
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not delete staff record.' });
+    }
+  }
+);
+
+// Admin — Staff Recycle Bin (soft-deleted records, restorable)
+app.get(
+  '/api/admin/administration/staff-trash',
+  requireAnyPermission(['admin_staff.view', 'admin_staff.manage']),
+  (req, res) => {
+    res.json({ success: true, staff: db.getStaffTrash() });
+  }
+);
+
+app.post(
+  '/api/admin/administration/staff-trash/:id/restore',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const staff = await db.restoreStaffMember(req.params.id, session.name, session.role);
+      res.json({ success: true, staff });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not restore staff record.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/admin/administration/staff-trash/:id',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const result = await db.permanentlyDeleteStaffMember(req.params.id, session.name, session.role);
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not permanently delete staff record.' });
+    }
+  }
+);
+
+// Admin — Department & Designation Master Data
+app.get(
+  '/api/admin/administration/staff-departments',
+  requireAnyPermission(['admin_staff.view', 'admin_staff.manage', 'admin_reports.export']),
+  (req, res) => {
+    res.json({ success: true, departments: db.getStaffDepartments() });
+  }
+);
+
+app.post(
+  '/api/admin/administration/staff-departments',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const department = await db.saveStaffDepartment(req.body || {}, session.name, session.role);
+      res.status(201).json({ success: true, department });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not save department.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/admin/administration/staff-departments/:id',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const department = await db.deleteStaffDepartment(req.params.id, session.name, session.role);
+      res.json({ success: true, department });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not deactivate department.' });
+    }
+  }
+);
+
+app.get(
+  '/api/admin/administration/staff-designations',
+  requireAnyPermission(['admin_staff.view', 'admin_staff.manage', 'admin_reports.export']),
+  (req, res) => {
+    res.json({ success: true, designations: db.getStaffDesignations() });
+  }
+);
+
+app.post(
+  '/api/admin/administration/staff-designations',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const designation = await db.saveStaffDesignation(req.body || {}, session.name, session.role);
+      res.status(201).json({ success: true, designation });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not save designation.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/admin/administration/staff-designations/:id',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const designation = await db.deleteStaffDesignation(req.params.id, session.name, session.role);
+      res.json({ success: true, designation });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not deactivate designation.' });
+    }
+  }
+);
+
+// Admin — Custom Staff Fields
+app.get(
+  '/api/admin/administration/staff-custom-fields',
+  requireAnyPermission(['admin_staff.view', 'admin_staff.manage']),
+  (req, res) => {
+    res.json({ success: true, fields: db.getStaffCustomFields() });
+  }
+);
+
+app.post(
+  '/api/admin/administration/staff-custom-fields',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const field = await db.saveStaffCustomField(req.body || {}, session.name, session.role);
+      res.status(201).json({ success: true, field });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not save custom field.' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/administration/staff-custom-fields/reorder',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds.map(String) : [];
+      const fields = await db.reorderStaffCustomFields(orderedIds, session.name, session.role);
+      res.json({ success: true, fields });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not reorder custom fields.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/admin/administration/staff-custom-fields/:id',
+  requirePermission('admin_staff.manage'),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const hardDelete = req.query.hard === '1' || req.query.hard === 'true';
+      const result = await db.deleteStaffCustomField(req.params.id, hardDelete, session.name, session.role);
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not remove custom field.' });
     }
   }
 );
@@ -8178,8 +8362,21 @@ async function startServer() {
 
   if (process.env.NODE_ENV === 'production') {
     await dbInitPromise;
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          // Vite emits content-hashed files under /assets — cache them forever.
+          if (/[\\/]assets[\\/]/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(?:png|jpe?g|webp|avif|gif|svg|ico|woff2?|mp4|webm|mp3)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
+      // HTML shell must always revalidate so new deploys show up immediately.
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {

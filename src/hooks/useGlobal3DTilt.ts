@@ -29,19 +29,19 @@ export function useGlobal3DTilt(): void {
     }
 
     let activeEl: HTMLElement | null = null;
+    let activeRect: DOMRect | null = null;
     let rafId = 0;
     let lastClientX = 0;
     let lastClientY = 0;
 
     const applyTiltFrame = () => {
       rafId = 0;
-      if (!activeEl) return;
-      const rect = activeEl.getBoundingClientRect();
+      if (!activeEl || !activeRect) return;
       const maxTilt = activeEl.classList.contains('kk-3d-tile') ? 4 : 4.8;
       const { rotateX, rotateY, glareX, glareY } = computeTilt3D(
         lastClientX,
         lastClientY,
-        rect,
+        activeRect,
         maxTilt
       );
       activeEl.style.setProperty('--kk-rx', `${rotateX}deg`);
@@ -58,6 +58,8 @@ export function useGlobal3DTilt(): void {
       if (nextEl !== activeEl) {
         resetElementTilt(activeEl);
         activeEl = nextEl;
+        // Measure once when the hovered card changes instead of on every pointer move (avoids layout thrash).
+        activeRect = activeEl ? activeEl.getBoundingClientRect() : null;
       }
 
       if (!activeEl) return;
@@ -76,11 +78,19 @@ export function useGlobal3DTilt(): void {
       }
       resetElementTilt(activeEl);
       activeEl = null;
+      activeRect = null;
+    };
+
+    // Re-measure the active card when the window resizes or scrolls under the pointer.
+    const handleRectInvalidated = () => {
+      if (activeEl) activeRect = activeEl.getBoundingClientRect();
     };
 
     document.addEventListener('pointermove', handlePointerMove, { passive: true });
     document.addEventListener('pointerleave', handleWindowLeave, { passive: true });
     window.addEventListener('blur', handleWindowLeave);
+    window.addEventListener('resize', handleRectInvalidated, { passive: true });
+    window.addEventListener('scroll', handleRectInvalidated, { passive: true });
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
@@ -88,6 +98,8 @@ export function useGlobal3DTilt(): void {
       document.removeEventListener('pointermove', handlePointerMove);
       document.removeEventListener('pointerleave', handleWindowLeave);
       window.removeEventListener('blur', handleWindowLeave);
+      window.removeEventListener('resize', handleRectInvalidated);
+      window.removeEventListener('scroll', handleRectInvalidated);
     };
   }, []);
 }

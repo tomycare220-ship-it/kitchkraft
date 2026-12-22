@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   UserPlus,
   Search,
@@ -15,10 +15,18 @@ import {
   AlertCircle,
   CheckCircle2,
   Trash2,
+  RotateCcw,
+  Database,
+  Layers,
 } from 'lucide-react';
 import {
   AuditLog,
+  DesignationMasterItem,
+  StaffCustomFieldDefinition,
+  StaffCustomFieldValue,
   StaffDocument,
+  StaffEmployeeType,
+  StaffGender,
   StaffMember,
   StaffSelfPermission,
   StaffStatus,
@@ -29,6 +37,9 @@ import {
   DEFAULT_ADMINISTRATION_SETTINGS,
   STAFF_CATEGORIES,
   STAFF_DEPARTMENTS,
+  STAFF_DOCUMENT_TYPES,
+  STAFF_EMPLOYEE_TYPES,
+  STAFF_GENDERS,
   STAFF_SALARY_TYPES,
   STAFF_SELF_PERMISSIONS,
   STAFF_STATUSES,
@@ -36,6 +47,8 @@ import {
   WEEKLY_OFF_DAYS,
   formatInrAmount,
 } from '../../../utils/staffAdmin';
+import { StaffRecycleBinPanel } from './StaffRecycleBinPanel';
+import { StaffMastersPanel } from './StaffMastersPanel';
 
 interface StaffRegisterPanelProps {
   staffList: StaffMember[];
@@ -72,6 +85,21 @@ const EMPTY_FORM: Partial<StaffMember> & { password?: string } = {
   status: 'Active',
   documents: [],
   remarks: '',
+  dateOfBirth: '',
+  gender: undefined,
+  permanentAddress: '',
+  emergencyContactName: '',
+  emergencyContactMobile: '',
+  idDocumentType: '',
+  idDocumentNumber: '',
+  employeeType: 'Permanent',
+  shift: '',
+  workingHours: '',
+  allowances: 0,
+  deductions: 0,
+  overtimeRules: '',
+  reportingManagerId: '',
+  customFieldValues: [],
 };
 
 export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
@@ -107,11 +135,46 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
   } | null>(null);
   const [statusSubmitting, setStatusSubmitting] = useState(false);
 
+  // Staff Register views: active register / recycle bin / masters (dept, designation, custom fields)
+  const [registerTab, setRegisterTab] = useState<'register' | 'trash' | 'masters'>('register');
+  const [designationsMaster, setDesignationsMaster] = useState<DesignationMasterItem[]>([]);
+  const [customFields, setCustomFields] = useState<StaffCustomFieldDefinition[]>([]);
+  const [deleteConfirmStaff, setDeleteConfirmStaff] = useState<StaffMember | null>(null);
+  const [deletingStaff, setDeletingStaff] = useState(false);
+  const [uploadingCustomFileId, setUploadingCustomFileId] = useState<string | null>(null);
+
+  const refreshMasterData = useCallback(async () => {
+    try {
+      const [designations, fields] = await Promise.all([
+        api.getAdminStaffDesignations().catch(() => [] as DesignationMasterItem[]),
+        api.getAdminStaffCustomFields().catch(() => [] as StaffCustomFieldDefinition[]),
+      ]);
+      setDesignationsMaster(designations);
+      setCustomFields(fields);
+    } catch {
+      // Non-fatal: fall back to legacy free-text designations
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshMasterData();
+  }, [refreshMasterData]);
+
+  const activeCustomFields = useMemo(() => customFields.filter((f) => f.active), [customFields]);
+
   const departments = useMemo(() => {
     const set = new Set<string>(STAFF_DEPARTMENTS);
     staffList.forEach((s) => s.department && set.add(s.department));
     return Array.from(set);
   }, [staffList]);
+
+  const designationOptions = useMemo(() => {
+    const set = new Set<string>();
+    designationsMaster.filter((d) => d.active).forEach((d) => set.add(d.name));
+    if (formData.designation) set.add(formData.designation);
+    staffList.forEach((s) => s.designation && set.add(s.designation));
+    return Array.from(set);
+  }, [designationsMaster, staffList, formData.designation]);
 
   const filteredStaff = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -155,13 +218,71 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
   const openEditModal = (staff: StaffMember) => {
     setEditingStaff(staff);
     setFormData({
+      ...EMPTY_FORM,
       ...staff,
       password: '',
       documents: [...(staff.documents || [])],
       selfPermissions: [...(staff.selfPermissions || [])],
+      customFieldValues: [...(staff.customFieldValues || [])],
     });
     setFormError('');
     setIsFormOpen(true);
+  };
+
+  const setCustomFieldValue = (fieldId: string, value: StaffCustomFieldValue['value'], extra?: { fileName?: string; url?: string }) => {
+    setFormData((prev) => {
+      const current = [...(prev.customFieldValues || [])];
+      const idx = current.findIndex((v) => v.fieldId === fieldId);
+      if (idx >= 0) {
+        current[idx] = { ...current[idx], value, ...(extra ? extra : {}) };
+      } else {
+        current.push({ fieldId, value, ...(extra ? extra : {}) });
+      }
+      return { ...prev, customFieldValues: current };
+    });
+  };
+
+  const getCustomFieldValue = (fieldId: string): StaffCustomFieldValue | undefined =>
+    (formData.customFieldValues || []).find((v) => v.fieldId === fieldId);
+
+  const handleCustomFileUpload = async (field: StaffCustomFieldDefinition, file: File) => {
+    setUploadingCustomFileId(field.id);
+    setFormError('');
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read file'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await api.uploadStaffMedia({
+        fileName: file.name,
+        dataBase64: base64,
+        kind: 'document',
+      });
+      setCustomFieldValue(field.id, uploaded.url, { fileName: uploaded.fileName, url: uploaded.url });
+    } catch (err: any) {
+      setFormError(err?.message || 'File upload failed.');
+    } finally {
+      setUploadingCustomFileId(null);
+    }
+  };
+
+  const handleDeleteStaff = async () => {
+    if (!deleteConfirmStaff) return;
+    setDeletingStaff(true);
+    try {
+      await api.deleteAdminStaff(deleteConfirmStaff.id);
+      onNotify(
+        `Moved ${deleteConfirmStaff.employeeCode} (${deleteConfirmStaff.fullName}) to Recycle Bin. History preserved — restore any time.`
+      );
+      setDeleteConfirmStaff(null);
+      await onRefresh();
+    } catch (err: any) {
+      onNotify(err?.message || 'Could not move staff to recycle bin.', 'error');
+    } finally {
+      setDeletingStaff(false);
+    }
   };
 
   const openHistoryModal = async (staff: StaffMember) => {
@@ -279,6 +400,21 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
       setFormError('Designation is required.');
       return;
     }
+    // Validate required custom fields
+    for (const field of activeCustomFields) {
+      if (!field.required) continue;
+      const val = getCustomFieldValue(field.id)?.value;
+      const empty =
+        val === undefined ||
+        val === null ||
+        val === '' ||
+        (field.type === 'checkbox' && val === false) ||
+        (field.type === 'number' && Number.isNaN(Number(val)));
+      if (empty) {
+        setFormError(`Custom field "${field.label}" is required.`);
+        return;
+      }
+    }
 
     setSaving(true);
     try {
@@ -324,6 +460,59 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Staff Register Sub-Navigation: Register / Recycle Bin / Masters */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setRegisterTab('register')}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold border cursor-pointer ${
+            registerTab === 'register'
+              ? 'bg-[#0B2D5C] text-white border-[#0B2D5C]'
+              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Staff Register</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setRegisterTab('trash')}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold border cursor-pointer ${
+            registerTab === 'trash'
+              ? 'bg-[#0B2D5C] text-white border-[#0B2D5C]'
+              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Recycle Bin</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setRegisterTab('masters')}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold border cursor-pointer ${
+            registerTab === 'masters'
+              ? 'bg-[#0B2D5C] text-white border-[#0B2D5C]'
+              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+          }`}
+        >
+          <Database className="w-4 h-4" />
+          <span>Departments, Designations & Custom Fields</span>
+        </button>
+      </div>
+
+      {registerTab === 'trash' ? (
+        <StaffRecycleBinPanel canManage={canManage} onNotify={onNotify} onChanged={onRefresh} />
+      ) : registerTab === 'masters' ? (
+        <StaffMastersPanel
+          canManage={canManage}
+          onNotify={onNotify}
+          onChanged={async () => {
+            await refreshMasterData();
+            await onRefresh();
+          }}
+        />
+      ) : (
+        <>
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -560,27 +749,37 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                           <History className="w-4 h-4" />
                         </button>
                         {canManage && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setStatusConfirmTarget({
-                                staff,
-                                nextStatus: staff.status === 'Active' ? 'Inactive' : 'Active',
-                              })
-                            }
-                            title={staff.status === 'Active' ? 'Deactivate Staff' : 'Activate Staff'}
-                            className={`p-1.5 rounded cursor-pointer ${
-                              staff.status === 'Active'
-                                ? 'text-red-600 hover:bg-red-50'
-                                : 'text-[#07834B] hover:bg-emerald-50'
-                            }`}
-                          >
-                            {staff.status === 'Active' ? (
-                              <UserX className="w-4 h-4" />
-                            ) : (
-                              <UserCheck className="w-4 h-4" />
-                            )}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStatusConfirmTarget({
+                                  staff,
+                                  nextStatus: staff.status === 'Active' ? 'Inactive' : 'Active',
+                                })
+                              }
+                              title={staff.status === 'Active' ? 'Deactivate Staff' : 'Activate Staff'}
+                              className={`p-1.5 rounded cursor-pointer ${
+                                staff.status === 'Active'
+                                  ? 'text-red-600 hover:bg-red-50'
+                                  : 'text-[#07834B] hover:bg-emerald-50'
+                              }`}
+                            >
+                              {staff.status === 'Active' ? (
+                                <UserX className="w-4 h-4" />
+                              ) : (
+                                <UserCheck className="w-4 h-4" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmStaff(staff)}
+                              title="Move to Recycle Bin"
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -711,12 +910,89 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                     />
                   </div>
                   <div className="md:col-span-3">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Complete Address</label>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Present Address</label>
                     <input
                       type="text"
                       value={formData.address || ''}
                       onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Permanent Address</label>
+                    <input
+                      type="text"
+                      value={formData.permanentAddress || ''}
+                      onChange={(e) => setFormData({ ...formData, permanentAddress: e.target.value })}
+                      placeholder="Leave blank if same as Present Address"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Date of Birth</label>
+                    <input
+                      type="date"
+                      value={formData.dateOfBirth || ''}
+                      onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Gender</label>
+                    <select
+                      value={formData.gender || ''}
+                      onChange={(e) => setFormData({ ...formData, gender: (e.target.value || undefined) as StaffGender | undefined })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="">Select Gender</option>
+                      {STAFF_GENDERS.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Emergency Contact Name</label>
+                    <input
+                      type="text"
+                      value={formData.emergencyContactName || ''}
+                      onChange={(e) => setFormData({ ...formData, emergencyContactName: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Emergency Contact Mobile</label>
+                    <input
+                      type="text"
+                      value={formData.emergencyContactMobile || ''}
+                      onChange={(e) => setFormData({ ...formData, emergencyContactMobile: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Identity Document Type</label>
+                    <select
+                      value={formData.idDocumentType || ''}
+                      onChange={(e) => setFormData({ ...formData, idDocumentType: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="">Select ID Type</option>
+                      <option value="Aadhaar Card">Aadhaar Card</option>
+                      <option value="PAN Card">PAN Card</option>
+                      <option value="Voter ID">Voter ID</option>
+                      <option value="Driving Licence">Driving Licence</option>
+                      <option value="Passport">Passport</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Identity Document Number</label>
+                    <input
+                      type="text"
+                      value={formData.idDocumentNumber || ''}
+                      onChange={(e) => setFormData({ ...formData, idDocumentNumber: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                     />
                   </div>
                 </div>
@@ -754,12 +1030,51 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Designation *</label>
-                    <input
-                      type="text"
+                    <select
                       required
                       value={formData.designation || ''}
                       onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                      placeholder="e.g. Fabrication Technician"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="">Select Designation</option>
+                      {designationOptions.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Employee Type</label>
+                    <select
+                      value={formData.employeeType || 'Permanent'}
+                      onChange={(e) => setFormData({ ...formData, employeeType: e.target.value as StaffEmployeeType })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      {STAFF_EMPLOYEE_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Shift</label>
+                    <input
+                      type="text"
+                      value={formData.shift || ''}
+                      onChange={(e) => setFormData({ ...formData, shift: e.target.value })}
+                      placeholder="e.g. Day Shift (9:00 AM - 6:00 PM)"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Working Hours</label>
+                    <input
+                      type="text"
+                      value={formData.workingHours || ''}
+                      onChange={(e) => setFormData({ ...formData, workingHours: e.target.value })}
+                      placeholder="e.g. 9:00 AM - 6:00 PM"
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                     />
                   </div>
@@ -795,10 +1110,20 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Reporting Manager</label>
                     <input
                       type="text"
+                      list="staff-reporting-manager-options"
                       value={formData.reportingManager || ''}
                       onChange={(e) => setFormData({ ...formData, reportingManager: e.target.value })}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                     />
+                    <datalist id="staff-reporting-manager-options">
+                      {staffList
+                        .filter((s) => s.id !== editingStaff?.id)
+                        .map((s) => (
+                          <option key={s.id} value={s.fullName}>
+                            {s.employeeCode} — {s.designation}
+                          </option>
+                        ))}
+                    </datalist>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Weekly Off</label>
@@ -884,8 +1209,146 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono tabular-nums"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Allowances (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={formData.allowances ?? 0}
+                      onChange={(e) => setFormData({ ...formData, allowances: Number(e.target.value) })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Deductions (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={formData.deductions ?? 0}
+                      onChange={(e) => setFormData({ ...formData, deductions: Number(e.target.value) })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Overtime Rules</label>
+                    <input
+                      type="text"
+                      value={formData.overtimeRules || ''}
+                      onChange={(e) => setFormData({ ...formData, overtimeRules: e.target.value })}
+                      placeholder="e.g. Approved OT after 6:00 PM; 9 OT hours = 1 OT Day"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
                 </div>
               </div>
+
+              {/* Section 3B: Custom Staff Fields (Super Admin defined) */}
+              {activeCustomFields.length > 0 && (
+                <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#0B2D5C] border-b border-slate-200 pb-1.5">
+                    3B. Additional Custom Fields
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {activeCustomFields.map((field) => {
+                      const current = getCustomFieldValue(field.id);
+                      return (
+                        <div key={field.id} className={field.type === 'longtext' ? 'md:col-span-3' : ''}>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            {field.label}
+                            {field.required ? ' *' : ''}
+                          </label>
+                          {field.type === 'text' && (
+                            <input
+                              type="text"
+                              value={String(current?.value ?? '')}
+                              onChange={(e) => setCustomFieldValue(field.id, e.target.value)}
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          )}
+                          {field.type === 'number' && (
+                            <input
+                              type="number"
+                              value={current?.value === undefined || current?.value === null ? '' : String(current.value)}
+                              onChange={(e) => setCustomFieldValue(field.id, e.target.value === '' ? '' : Number(e.target.value))}
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white font-mono tabular-nums"
+                            />
+                          )}
+                          {field.type === 'date' && (
+                            <input
+                              type="date"
+                              value={String(current?.value ?? '')}
+                              onChange={(e) => setCustomFieldValue(field.id, e.target.value)}
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          )}
+                          {field.type === 'dropdown' && (
+                            <select
+                              value={String(current?.value ?? '')}
+                              onChange={(e) => setCustomFieldValue(field.id, e.target.value)}
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="">Select</option>
+                              {(field.options || []).map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {field.type === 'checkbox' && (
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 pt-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(current?.value)}
+                                onChange={(e) => setCustomFieldValue(field.id, e.target.checked)}
+                                className="rounded border-slate-300"
+                              />
+                              <span>{field.label}</span>
+                            </label>
+                          )}
+                          {field.type === 'longtext' && (
+                            <textarea
+                              rows={2}
+                              value={String(current?.value ?? '')}
+                              onChange={(e) => setCustomFieldValue(field.id, e.target.value)}
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                            />
+                          )}
+                          {field.type === 'file' && (
+                            <div className="flex items-center gap-2">
+                              {current?.url && (
+                                <a
+                                  href={current.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[11px] font-semibold text-[#0B2D5C] underline truncate max-w-[120px]"
+                                >
+                                  {current.fileName || 'View File'}
+                                </a>
+                              )}
+                              <label className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 rounded-md text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>{uploadingCustomFileId === field.id ? 'Uploading...' : current?.url ? 'Replace File' : 'Upload File'}</span>
+                                <input
+                                  type="file"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) handleCustomFileUpload(field, f);
+                                    e.target.value = '';
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Section 4: Staff Site Login & Self-Portal Permissions */}
               <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-lg p-4">
@@ -1027,12 +1490,11 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                     onChange={(e) => setDocType(e.target.value as StaffDocument['docType'])}
                     className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                   >
-                    <option value="ID Proof">ID Proof</option>
-                    <option value="Address Proof">Address Proof</option>
-                    <option value="Offer Letter">Offer Letter</option>
-                    <option value="Qualification">Qualification</option>
-                    <option value="Experience">Experience</option>
-                    <option value="Other">Other</option>
+                    {STAFF_DOCUMENT_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
                   </select>
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md text-xs font-semibold text-slate-800 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
@@ -1159,9 +1621,99 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
                 <span className="font-semibold text-slate-900">{viewProfileStaff.reportingManager || '-'}</span>
               </div>
               <div className="sm:col-span-2">
-                <span className="text-slate-500 block">Address</span>
+                <span className="text-slate-500 block">Present Address</span>
                 <span className="font-semibold text-slate-900">{viewProfileStaff.address || '-'}</span>
               </div>
+              {viewProfileStaff.permanentAddress && (
+                <div className="sm:col-span-2">
+                  <span className="text-slate-500 block">Permanent Address</span>
+                  <span className="font-semibold text-slate-900">{viewProfileStaff.permanentAddress}</span>
+                </div>
+              )}
+              <div>
+                <span className="text-slate-500 block">Date of Birth / Gender</span>
+                <span className="font-semibold text-slate-900">
+                  {viewProfileStaff.dateOfBirth || '-'}
+                  {viewProfileStaff.gender ? ` (${viewProfileStaff.gender})` : ''}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Employee Type / Shift</span>
+                <span className="font-semibold text-slate-900">
+                  {viewProfileStaff.employeeType || '-'}
+                  {viewProfileStaff.shift ? ` • ${viewProfileStaff.shift}` : ''}
+                </span>
+              </div>
+              {viewProfileStaff.workingHours && (
+                <div>
+                  <span className="text-slate-500 block">Working Hours</span>
+                  <span className="font-semibold text-slate-900">{viewProfileStaff.workingHours}</span>
+                </div>
+              )}
+              {(viewProfileStaff.emergencyContactName || viewProfileStaff.emergencyContactMobile) && (
+                <div>
+                  <span className="text-slate-500 block">Emergency Contact</span>
+                  <span className="font-semibold text-slate-900">
+                    {viewProfileStaff.emergencyContactName || '-'}
+                    {viewProfileStaff.emergencyContactMobile ? ` • ${viewProfileStaff.emergencyContactMobile}` : ''}
+                  </span>
+                </div>
+              )}
+              {(viewProfileStaff.idDocumentType || viewProfileStaff.idDocumentNumber) && (
+                <div>
+                  <span className="text-slate-500 block">Identity Document</span>
+                  <span className="font-semibold text-slate-900 font-mono">
+                    {viewProfileStaff.idDocumentType || '-'}
+                    {viewProfileStaff.idDocumentNumber ? ` • ${viewProfileStaff.idDocumentNumber}` : ''}
+                  </span>
+                </div>
+              )}
+              {viewProfileStaff.overtimeRules && (
+                <div className="sm:col-span-2">
+                  <span className="text-slate-500 block">Overtime Rules</span>
+                  <span className="font-semibold text-slate-900">{viewProfileStaff.overtimeRules}</span>
+                </div>
+              )}
+              {((viewProfileStaff.allowances || 0) > 0 || (viewProfileStaff.deductions || 0) > 0) && (
+                <div className="sm:col-span-2">
+                  <span className="text-slate-500 block">Allowances / Deductions</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    +₹{formatInrAmount(viewProfileStaff.allowances || 0)} / -₹{formatInrAmount(viewProfileStaff.deductions || 0)}
+                  </span>
+                </div>
+              )}
+              {(viewProfileStaff.customFieldValues || []).length > 0 && (viewProfileStaff.customFieldValues || []).some((v) => v.value !== '' && v.value !== null && v.value !== undefined) && (
+                <div className="sm:col-span-2 pt-2 border-t border-slate-200">
+                  <span className="text-slate-500 block mb-1.5 font-semibold">Additional Fields</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(viewProfileStaff.customFieldValues || [])
+                      .filter((v) => v.value !== '' && v.value !== null && v.value !== undefined)
+                      .map((v) => {
+                        const def = customFields.find((f) => f.id === v.fieldId);
+                        const label = def?.label || v.fieldId;
+                        const display =
+                          typeof v.value === 'boolean' ? (v.value ? 'Yes' : 'No') : v.url ? v.fileName || 'View File' : String(v.value);
+                        return (
+                          <div key={v.fieldId}>
+                            <span className="text-slate-500 block">{label}</span>
+                            {v.url ? (
+                              <a
+                                href={v.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-[#0B2D5C] underline"
+                              >
+                                {display}
+                              </a>
+                            ) : (
+                              <span className="font-semibold text-slate-900">{display}</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
               <div>
                 <span className="text-slate-500 block">Salary Structure</span>
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
@@ -1296,6 +1848,45 @@ export const StaffRegisterPanel: React.FC<StaffRegisterPanelProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Move to Recycle Bin Confirmation Dialog */}
+      {deleteConfirmStaff && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg border border-slate-200 w-full max-w-md p-5 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Move Employee to Recycle Bin?</h4>
+                <p className="text-xs text-slate-600 mt-1">
+                  {deleteConfirmStaff.fullName} ({deleteConfirmStaff.employeeCode}) will be removed from the Staff
+                  Register and moved to the Recycle Bin. Website Staff Login is revoked immediately. Attendance,
+                  salary and leave history are fully preserved and the record can be restored at any time.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmStaff(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingStaff}
+                onClick={handleDeleteStaff}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>{deletingStaff ? 'Moving...' : 'Move to Recycle Bin'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+        </>
       )}
     </div>
   );

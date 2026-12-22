@@ -63,6 +63,28 @@ const CROP_POSITION_CLASS: Record<string, string> = {
 const brochureImageRange = (start: number, end: number): number[] =>
   Array.from({ length: end - start + 1 }, (_, index) => start + index);
 
+// Optimized responsive tiles (~12x smaller than the original 4K masters, identical framing).
+// Paths point at the pre-generated 400px / 800px JPEGs; the 4K files stay in place as originals.
+const BROCHURE_CATEGORY_TILES: Record<string, string> = {
+  'food-truck': '/images/category-tiles/web/food-truck',
+  'train-themes-resto': '/images/category-tiles/web/train-themes-resto',
+  'cooking-range': '/images/category-tiles/web/cooking-range',
+  'refrigerator-range': '/images/category-tiles/web/refrigerator-range',
+  'display-range': '/images/category-tiles/web/display-range',
+  'table-trolly-range': '/images/category-tiles/web/table-trolly-range',
+  'washing-range': '/images/category-tiles/web/washing-range',
+  'dining-range': '/images/category-tiles/web/dining-range',
+  'bakery-range': '/images/category-tiles/web/bakery-range',
+  'storage-range': '/images/category-tiles/web/storage-range',
+  'bar-range': '/images/category-tiles/web/bar-range',
+  'food-serving-range': '/images/category-tiles/web/food-serving-range',
+  'site-work': '/images/category-tiles/web/site-work',
+  'fastfood-chat-counter': '/images/category-tiles/web/fastfood-chat-counter',
+  miscellaneous: '/images/category-tiles/web/miscellaneous',
+  'ice-cream-machine': '/images/category-tiles/web/ice-cream-machine',
+  'industrial-machinery': '/images/category-tiles/web/industrial-machinery',
+};
+
 const BROCHURE_CATEGORY_IMAGES: Record<string, string> = {
   'food-truck': '/images/category-tiles/food-truck-4k.jpg',
   'train-themes-resto': '/images/category-tiles/train-themes-resto-4k.jpg',
@@ -521,7 +543,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
             >
               <div className="aspect-square w-full bg-slate-100 overflow-hidden relative">
                 <img
-                  src={BROCHURE_CATEGORY_IMAGES[cat.id] || cat.bannerImage}
+                  src={
+                    BROCHURE_CATEGORY_TILES[cat.id]
+                      ? `${BROCHURE_CATEGORY_TILES[cat.id]}-800.jpg`
+                      : BROCHURE_CATEGORY_IMAGES[cat.id] || cat.bannerImage
+                  }
+                  srcSet={
+                    BROCHURE_CATEGORY_TILES[cat.id]
+                      ? `${BROCHURE_CATEGORY_TILES[cat.id]}-400.jpg 400w, ${BROCHURE_CATEGORY_TILES[cat.id]}-800.jpg 800w`
+                      : undefined
+                  }
+                  sizes="(min-width: 1536px) 500px, (min-width: 640px) 45vw, 100vw"
                   alt={cat.name}
                   loading="lazy"
                   decoding="async"

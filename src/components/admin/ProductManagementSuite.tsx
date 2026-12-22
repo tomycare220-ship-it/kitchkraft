@@ -2321,6 +2321,14 @@ export const ProductManagementSuite: React.FC<ProductManagementSuiteProps> = ({
           );
           await onRefreshAll();
         }}
+        onStockUpdated={async (updated) => {
+          setEditingProduct((prev) => (prev && prev.id === updated.id ? updated : prev));
+          onNotify(
+            `Stock updated for ${updated.name} (${updated.sku}) — now ${updated.stockQuantity} ${updated.unit || 'Nos'} (ledger recorded).`,
+            'success'
+          );
+          await onRefreshAll();
+        }}
       />
 
       {/* VIEW PRODUCT DETAIL MODAL */}

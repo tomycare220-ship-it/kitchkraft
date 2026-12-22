@@ -54,6 +54,7 @@ import { Logo } from '../components/brand/Logo';
 import { useOrderRealtime } from '../hooks/useOrderRealtime';
 import { getOrderStatusBadgeClass, upsertOrderInList } from '../utils/orderStatus';
 import { resolveInvoiceDepositFields } from '../utils/invoiceDeposit';
+import { deriveDeliveryFacts, deriveOrderPaymentFacts } from '../utils/paymentSync';
 import { computeQuotationPayableSummary } from '../utils/centralPayment';
 import { isValidUTR } from '../utils/payment-rules';
 import { downloadPaymentReceiptPdf } from '../utils/paymentReceiptPdf';
@@ -290,22 +291,62 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
     loadAccountData();
   }, [currentUser?.id]);
 
-  // Real-time WebSocket subscription for live customer order status updates
+  // Real-time WebSocket subscription for live customer order/payment/invoice updates
   useOrderRealtime({
     enabled: Boolean(currentUser?.id),
     onEvent: (event) => {
-      if (!event.order) return;
-      setOrders((prev) => upsertOrderInList(prev, event.order));
+      if (event.order) {
+        setOrders((prev) => upsertOrderInList(prev, event.order!));
+      }
+      if (event.invoice) {
+        const inv = event.invoice;
+        setInvoices((prev) => {
+          const idx = prev.findIndex((i) => i.id === inv.id);
+          if (idx === -1) return [inv, ...prev];
+          const next = [...prev];
+          next[idx] = inv;
+          return next;
+        });
+      }
       if (event.type === 'order:status_changed') {
         showBanner(
-          `Order #${event.order.orderNumber} status updated to ${event.order.orderStatus}.`,
+          `Order #${event.order?.orderNumber} status updated to ${event.order?.orderStatus}.`,
           'info'
         );
+      }
+      if (event.type === 'payment:verified' || event.type === 'payment:rejected') {
+        // Refresh the ledger so payment history + receipts reflect the confirmation.
+        api
+          .getCustomerPaymentHistory()
+          .then((h) => {
+            setPaymentTransactions(Array.isArray(h?.transactions) ? h.transactions : []);
+            setPaymentRefunds(Array.isArray(h?.refunds) ? h.refunds : []);
+          })
+          .catch(() => {});
+        if (currentUser?.email) {
+          api.getInvoices().then((list) => setInvoices(list.filter((i) => (i.email || '').toLowerCase() === currentUser.email.toLowerCase()))).catch(() => {});
+        }
+        showBanner(
+          event.type === 'payment:verified'
+            ? 'Your payment has been verified and a receipt is now available.'
+            : 'Your payment submission was rejected. Please review the remark.',
+          event.type === 'payment:verified' ? 'success' : 'error'
+        );
+      }
+      if (event.type === 'invoice:updated') {
+        if (currentUser?.email) {
+          api.getInvoices().then((list) => setInvoices(list.filter((i) => (i.email || '').toLowerCase() === currentUser.email.toLowerCase()))).catch(() => {});
+        }
       }
     },
     onReconnect: () => {
       if (currentUser?.email) {
         api.getOrders(currentUser.email).then(setOrders).catch(() => {});
+        api.getInvoices().then((list) => setInvoices(list.filter((i) => (i.email || '').toLowerCase() === currentUser.email.toLowerCase()))).catch(() => {});
+        api.getCustomerPaymentHistory().then((h) => {
+          setPaymentTransactions(Array.isArray(h?.transactions) ? h.transactions : []);
+          setPaymentRefunds(Array.isArray(h?.refunds) ? h.refunds : []);
+        }).catch(() => {});
       }
     },
   });
@@ -833,9 +874,11 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                       <tbody className="divide-y divide-slate-100">
                         {orders.map((ord) => {
                           const primaryItem = ord.items[0];
-                          const isApproved = ord.paymentStatus === 'Approved';
-                          const isPending =
-                            ord.paymentStatus === 'Submitted' || ord.orderStatus === 'Payment Submitted';
+                          const paymentFacts = deriveOrderPaymentFacts(ord, paymentTransactions);
+                          const deliveryFacts = deriveDeliveryFacts(ord, paymentTransactions);
+                          const isApproved = paymentFacts.customerStatus === 'Fully Paid';
+                          const isPartial = paymentFacts.customerStatus === 'Partially Paid';
+                          const isPending = paymentFacts.customerStatus === 'Verification Pending';
 
                           return (
                             <tr key={ord.id} className="hover:bg-slate-50/70 transition-colors">
@@ -873,6 +916,11 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                 >
                                   {ord.orderStatus === 'Pending Payment' ? 'Pending' : ord.orderStatus}
                                 </span>
+                                {deliveryFacts.isDelivered && (
+                                  <div className="text-[10px] text-emerald-700 font-semibold mt-1">
+                                    Delivered{ord.deliveredAt ? ` on ${new Date(ord.deliveredAt).toLocaleDateString('en-GB')}` : ''}
+                                  </div>
+                                )}
                                 {ord.trackingNumber && (
                                   <div className="text-[10px] text-slate-500 font-mono mt-1">
                                     {ord.trackingCourier ? `${ord.trackingCourier} • ` : ''}
@@ -884,6 +932,10 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                 {isApproved ? (
                                   <span className="inline-block px-3 py-1 rounded-full text-[11px] font-bold border border-emerald-500 text-emerald-700 bg-emerald-50">
                                     Paid
+                                  </span>
+                                ) : isPartial ? (
+                                  <span className="inline-block px-3 py-1 rounded-full text-[11px] font-bold border border-sky-400 text-sky-700 bg-sky-50">
+                                    Partially Paid
                                   </span>
                                 ) : isPending ? (
                                   <span className="inline-block px-3 py-1 rounded-full text-[11px] font-bold bg-[#382613] text-[#f59e0b] border border-[#784f18]">

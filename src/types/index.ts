@@ -340,6 +340,19 @@ export type PaymentStatus =
   | 'Rejected'
   | 'Refunded';
 
+/**
+ * Separate, independent delivery lifecycle derived from order status + timeline.
+ * Delivery status NEVER implies payment status and vice-versa.
+ */
+export type DeliveryLifecycleStatus =
+  | 'Not Ready'
+  | 'Processing'
+  | 'Ready for Dispatch'
+  | 'Dispatched'
+  | 'In Transit'
+  | 'Delivered'
+  | 'Delivery Confirmed';
+
 export interface OrderStatusHistoryEntry {
   id: string;
   status: OrderStatus;
@@ -372,11 +385,23 @@ export interface OrderEmailNotification {
 }
 
 export interface OrderRealtimeEvent {
-  type: 'order:created' | 'order:status_changed' | 'order:updated' | 'order:email_sent';
-  order: Order;
+  type:
+    | 'order:created'
+    | 'order:status_changed'
+    | 'order:updated'
+    | 'order:email_sent'
+    | 'payment:verified'
+    | 'payment:rejected'
+    | 'payment:submitted'
+    | 'invoice:updated'
+    | 'delivery:updated';
+  order?: Order;
+  invoice?: Invoice;
   statusEntry?: OrderStatusHistoryEntry;
   emailNotification?: OrderEmailNotification;
   actorName?: string;
+  /** Owner email used by the realtime hub to route customer-scoped events. */
+  customerEmail?: string;
   timestamp: string;
 }
 
@@ -431,6 +456,8 @@ export interface Order {
   confirmedAt?: string;
   dispatchedAt?: string;
   deliveredAt?: string;
+  deliveryStatus?: DeliveryLifecycleStatus;
+  deliveredBy?: string;
   statusHistory?: OrderStatusHistoryEntry[];
   emailNotifications?: OrderEmailNotification[];
   lastNotificationSentAt?: string;
@@ -2200,9 +2227,104 @@ export interface PlannerDesignVersionSnapshot {
   items: PlacedEquipmentItem[];
   customShapes: PlannerCustomShape[];
   utilityRoutes: PlannerUtilityRoute[];
+  /** Free-form CAD drawing pen objects (vector 2D/3D). */
+  drawings?: PlannerDrawing[];
   layers: PlannerLayerConfig[];
   wallFinishId: string;
   floorFinishId: string;
+}
+
+// ==========================================
+// PROFESSIONAL CAD DRAWING PEN SYSTEM
+// ==========================================
+
+export type PlannerDrawToolId =
+  | 'pen_freehand'
+  | 'pen_line'
+  | 'pen_polyline'
+  | 'pen_rectangle'
+  | 'pen_square'
+  | 'pen_circle'
+  | 'pen_ellipse'
+  | 'pen_arc'
+  | 'pen_curve'
+  | 'pen_polygon'
+  | 'pen_wall'
+  | 'pen_partition'
+  | 'pen_dimension'
+  | 'pen_parallel'
+  | 'pen_offset'
+  | 'pen_centerline'
+  | 'pen_guideline'
+  | 'pen_doorswing'
+  | 'pen_customshape';
+
+export type PlannerDrawingKind =
+  | 'line'
+  | 'polyline'
+  | 'freehand'
+  | 'rectangle'
+  | 'circle'
+  | 'ellipse'
+  | 'arc'
+  | 'curve'
+  | 'polygon'
+  | 'wall'
+  | 'dimension'
+  | 'centerline'
+  | 'guideline'
+  | 'doorswing';
+
+export type PlannerDrawPresetId =
+  | 'wall'
+  | 'partition'
+  | 'measurement'
+  | 'electrical'
+  | 'water'
+  | 'gas'
+  | 'exhaust'
+  | 'annotation'
+  | 'custom';
+
+export type PlannerStrokeStyle = 'solid' | 'dashed' | 'dotted';
+export type PlannerLineCap = 'butt' | 'round' | 'square';
+
+export interface PlannerDrawingStyle {
+  strokeColor: string;
+  strokeWidthMm: number; // line thickness in millimetres (real-world)
+  strokeStyle: PlannerStrokeStyle;
+  opacity: number; // 0..1
+  fillColor?: string;
+  fillTransparent?: boolean;
+  lineCap?: PlannerLineCap;
+  presetId?: PlannerDrawPresetId;
+}
+
+export interface PlannerDrawing {
+  id: string;
+  kind: PlannerDrawingKind;
+  name?: string;
+  /** World-space geometry in metres (room coordinate system: x = length, z = width). */
+  points: Array<{ xM: number; zM: number }>;
+  /** For circle / ellipse / arc: centre + radii + sweep. */
+  centerXM?: number;
+  centerZM?: number;
+  radiusM?: number;
+  radiusXM?: number;
+  radiusZM?: number;
+  startAngleDeg?: number;
+  endAngleDeg?: number;
+  rotationDeg?: number;
+  /** Wall/partition drawings can be converted to real 3D wall geometry. */
+  thicknessM?: number;
+  heightM?: number;
+  /** Whether this drawing should be extruded as physical 3D geometry. */
+  extruded3D?: boolean;
+  style: PlannerDrawingStyle;
+  locked?: boolean;
+  hidden?: boolean;
+  groupId?: string;
+  createdAt?: string;
 }
 
 export interface RoomConfig {
@@ -2296,6 +2418,7 @@ export interface KitchenPlannerDesign {
   items: PlacedEquipmentItem[];
   customShapes?: PlannerCustomShape[];
   utilityRoutes?: PlannerUtilityRoute[];
+  drawings?: PlannerDrawing[];
   layers?: PlannerLayerConfig[];
   snapSettings?: PlannerSnapSettings;
   versionHistory?: PlannerDesignVersionSnapshot[];
@@ -3162,7 +3285,60 @@ export type StaffWorkLocation =
 
 export type StaffSalaryType = 'Monthly' | 'Daily' | 'Hourly';
 
-export type StaffStatus = 'Active' | 'Inactive' | 'On Leave' | 'Resigned';
+export type StaffStatus = 'Active' | 'Inactive' | 'On Leave' | 'Resigned' | 'Deleted';
+
+export type StaffGender = 'Male' | 'Female' | 'Other' | 'Prefer not to say';
+
+export type StaffEmployeeType = 'Permanent' | 'Contract' | 'Probation' | 'Intern' | 'Part-Time' | 'Consultant';
+
+export type StaffCustomFieldType = 'text' | 'number' | 'date' | 'dropdown' | 'checkbox' | 'file' | 'longtext';
+
+export interface StaffCustomFieldDefinition {
+  id: string;
+  label: string;
+  type: StaffCustomFieldType;
+  options?: string[]; // for dropdown
+  required?: boolean;
+  active: boolean;
+  order: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StaffCustomFieldValue {
+  fieldId: string;
+  value: string | number | boolean | null;
+  fileName?: string;
+  url?: string;
+}
+
+export interface DepartmentMasterItem {
+  id: string;
+  name: string;
+  description?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface DesignationMasterItem {
+  id: string;
+  name: string;
+  department?: string;
+  level?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StaffTrashRecord {
+  staff: StaffMember;
+  deletedAt: string;
+  deletedBy: string;
+}
 
 export type WeeklyOffDay =
   | 'Sunday'
@@ -3188,7 +3364,16 @@ export type StaffSelfPermission =
 export interface StaffDocument {
   id: string;
   title: string;
-  docType: 'ID Proof' | 'Address Proof' | 'Offer Letter' | 'Qualification' | 'Experience' | 'Other';
+  docType:
+    | 'ID Proof'
+    | 'Address Proof'
+    | 'Offer Letter'
+    | 'Qualification'
+    | 'Experience'
+    | 'Appointment Letter'
+    | 'Resume'
+    | 'Photograph'
+    | 'Other';
   fileName: string;
   url: string;
   mimeType?: string;
@@ -3227,6 +3412,26 @@ export interface StaffMember {
   status: StaffStatus;
   documents: StaffDocument[];
   remarks?: string;
+  // --- Extended Staff Master fields (all optional for backward compatibility) ---
+  dateOfBirth?: string; // YYYY-MM-DD
+  gender?: StaffGender;
+  permanentAddress?: string;
+  emergencyContactName?: string;
+  emergencyContactMobile?: string;
+  idDocumentType?: string;
+  idDocumentNumber?: string;
+  employeeType?: StaffEmployeeType;
+  shift?: string;
+  workingHours?: string;
+  allowances?: number;
+  deductions?: number;
+  overtimeRules?: string;
+  reportingManagerId?: string;
+  /** Values for Super-Admin-defined custom fields (keyed by fieldId). */
+  customFieldValues?: StaffCustomFieldValue[];
+  /** Soft-delete metadata — preserves history, record can be restored. */
+  deletedAt?: string;
+  deletedBy?: string;
   lastLoginAt?: string;
   createdAt: string;
   createdBy?: string;

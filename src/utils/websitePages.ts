@@ -558,7 +558,7 @@ export function buildDefaultWebsitePages(
     contactEmail: settings?.email || OFFICIAL_COMPANY_PROFILE.email,
     contactSupportEmail: settings?.email || OFFICIAL_COMPANY_PROFILE.email,
     googleMapsLink:
-      'https://www.google.com/maps/search/?api=1&query=KitchKraft+Industries+Pvt+Ltd+Patna+Bihar',
+      'https://www.google.com/maps/search/?api=1&query=KitchKraft+Industries+-+Commercial+Kitchen+Equipment+Manufacturer%2C+Vijay+Chowk%2C+Purbi%2C+Harprasad%2C+Hazrat+Jandaha%2C+Bihar+844505',
     businessHours: 'Monday – Saturday: 9:00 AM to 7:30 PM IST',
     whatsappLink:
       legacyCms?.socialLinks?.whatsapp ||

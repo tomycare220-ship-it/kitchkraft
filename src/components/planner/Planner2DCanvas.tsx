@@ -4,6 +4,9 @@ import {
   CustomShapeKind,
   PlacedEquipmentItem,
   PlannerCustomShape,
+  PlannerDrawing,
+  PlannerDrawingStyle,
+  PlannerDrawToolId,
   PlannerLayerConfig,
   PlannerSnapSettings,
   PlannerUnit,
@@ -52,6 +55,20 @@ import {
   snapPositionWithGuides,
   snapRoutePointFromPrevious,
 } from '../../utils/plannerCad';
+import {
+  DRAW_TOOL_META,
+  buildArcPoints,
+  buildCirclePoints,
+  buildEllipsePoints,
+  buildParallelLine,
+  buildRectanglePoints,
+  buildSmoothCurvePoints,
+  constrainAngle,
+  distanceBetween,
+  DEFAULT_DRAWING_STYLE,
+  snapDrawingPoint,
+  getDefaultStyleForTool,
+} from '../../utils/plannerDrawing';
 
 export interface Planner2DCanvasHandle {
   exportPngDataUrl: (designName?: string, options?: { utilityOnly?: boolean }) => string;
@@ -73,12 +90,19 @@ interface Planner2DCanvasProps {
   // Extended CAD Props
   customShapes?: PlannerCustomShape[];
   utilityRoutes?: PlannerUtilityRoute[];
+  drawings?: PlannerDrawing[];
   layers?: PlannerLayerConfig[];
   utilityStyles?: PlannerUtilityStyleConfig[];
   snapSettings?: PlannerSnapSettings;
   activeTool?: PlannerActiveTool;
   activeShapeKind?: CustomShapeKind;
   activeRouteType?: UtilityRouteType;
+  activeDrawTool?: PlannerDrawToolId | null;
+  drawingStyle?: PlannerDrawingStyle;
+  onSelectDrawing?: (drawingId: string | null) => void;
+  onAddDrawing?: (drawing: PlannerDrawing) => void;
+  onUpdateDrawing?: (drawingId: string, patch: Partial<PlannerDrawing>) => void;
+  onDeleteDrawing?: (drawingId: string) => void;
   selectedRefs?: CadEntityRef[];
   cadIssues?: CadValidationIssue[];
   onSelectRefs?: (refs: CadEntityRef[]) => void;
@@ -112,6 +136,12 @@ function getCategoryFill(plannerCategory: string): { fill: string; stroke: strin
   if (c.includes('bakery') || c.includes('ice cream')) return { fill: '#fce7f3', stroke: '#db2777' };
   if (c.includes('storage') || c.includes('rack')) return { fill: '#e2e8f0', stroke: '#334155' };
   return { fill: '#ecfdf5', stroke: '#059669' };
+}
+
+function getDrawingBoundsForShape(s: PlannerCustomShape): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const halfL = Math.max(0.05, s.lengthM / 2);
+  const halfW = Math.max(0.05, s.widthM / 2);
+  return { minX: s.xM - halfL, maxX: s.xM + halfL, minZ: s.zM - halfW, maxZ: s.zM + halfW };
 }
 
 function getDashArray(style: 'solid' | 'dashed' | 'dotted'): string | undefined {
@@ -203,12 +233,19 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
       onDropProductAt,
       customShapes = [],
       utilityRoutes = [],
+      drawings = [],
       layers = DEFAULT_PLANNER_LAYERS,
       utilityStyles = DEFAULT_UTILITY_STYLES,
       snapSettings = DEFAULT_SNAP_SETTINGS,
       activeTool = 'select',
       activeShapeKind = 'rectangle',
       activeRouteType = 'gas_line',
+      activeDrawTool = null,
+      drawingStyle = DEFAULT_DRAWING_STYLE,
+      onSelectDrawing,
+      onAddDrawing,
+      onUpdateDrawing,
+      onDeleteDrawing,
       selectedRefs,
       cadIssues = [],
       onSelectRefs,
@@ -240,14 +277,77 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
     const [measurePts, setMeasurePts] = useState<{ a: { xM: number; zM: number }; b: { xM: number; zM: number } } | null>(null);
     const [cursorMeters, setCursorMeters] = useState<{ xM: number; zM: number } | null>(null);
 
+    // DRAWING PEN state: accumulated click points, box-drag start, freehand samples, selected drawing
+    const [drawPts, setDrawPts] = useState<Array<{ xM: number; zM: number }>>([]);
+    const [drawDragStart, setDrawDragStart] = useState<{ xM: number; zM: number } | null>(null);
+    const [drawCursor, setDrawCursor] = useState<{ xM: number; zM: number } | null>(null);
+    const [freehandPts, setFreehandPts] = useState<Array<{ xM: number; zM: number }>>([]);
+    const [isDrawingFreehand, setIsDrawingFreehand] = useState(false);
+    const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+    const [drawDragDrawing, setDrawDragDrawing] = useState<{ id: string; startX: number; startZ: number; origPoints: Array<{ xM: number; zM: number }>; origCenterX?: number; origCenterZ?: number } | null>(null);
+
+    // Keyboard handling for drawing tools: Esc cancel, Enter finish multi-point, Delete remove drawing
+    useEffect(() => {
+      const onKey = (ev: KeyboardEvent) => {
+        const target = ev.target as HTMLElement | null;
+        if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+        if (!activeDrawTool) return;
+        if (ev.key === 'Escape') {
+          setDrawPts([]);
+          setDrawDragStart(null);
+          setDrawCursor(null);
+          setFreehandPts([]);
+          setIsDrawingFreehand(false);
+          setLiveHudBadge(null);
+          ev.preventDefault();
+        } else if (ev.key === 'Enter') {
+          if (drawPts.length >= 2) {
+            finishDrawingTool(drawPts, drawDragStart, drawCursor, freehandPts);
+            ev.preventDefault();
+          }
+        } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedDrawingId) {
+          onDeleteDrawing?.(selectedDrawingId);
+          setSelectedDrawingId(null);
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [activeDrawTool, drawPts, drawDragStart, drawCursor, freehandPts, selectedDrawingId, onDeleteDrawing]);
+
     // Clear active drafts when tool changes
     useEffect(() => {
       setDraftWallStart(null);
       setDraftRoutePts([]);
       setDraftPolyPts([]);
       if (activeTool !== 'measure') setMeasurePts(null);
+      setDrawPts([]);
+      setDrawDragStart(null);
+      setDrawCursor(null);
+      setFreehandPts([]);
+      setIsDrawingFreehand(false);
+      setDrawDragDrawing(null);
       setLiveHudBadge(null);
-    }, [activeTool, activeRouteType, activeShapeKind]);
+    }, [activeTool, activeRouteType, activeShapeKind, activeDrawTool]);
+
+    // Helper: create a PlannerDrawing from tool + collected geometry
+    const emitDrawing = (drawing: PlannerDrawing) => {
+      onAddDrawing?.(drawing);
+      setSelectedDrawingId(drawing.id);
+      onSelectDrawing?.(drawing.id);
+    };
+
+    const baseStyle = (tool: PlannerDrawToolId): PlannerDrawingStyle => {
+      const toolDefault = getDefaultStyleForTool(tool);
+      if (drawingStyle) {
+        // If the user explicitly changed the style via the panel, honour it.
+        const isDefault = drawingStyle.strokeColor === DEFAULT_DRAWING_STYLE.strokeColor && drawingStyle.strokeWidthMm === DEFAULT_DRAWING_STYLE.strokeWidthMm;
+        if (!isDefault) return { ...drawingStyle };
+        return { ...toolDefault, ...drawingStyle, strokeColor: drawingStyle.strokeColor };
+      }
+      return toolDefault;
+    };
+
+    const drawId = () => `drw-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     const effectiveSelectedRefs = useMemo<CadEntityRef[]>(() => {
       if (selectedRefs) return selectedRefs;
@@ -268,8 +368,8 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
     }, [warnings, cadIssues]);
 
     const snapshot: PlannerCadSnapshot = useMemo(
-      () => ({ room, items, customShapes, utilityRoutes, layers }),
-      [room, items, customShapes, utilityRoutes, layers]
+      () => ({ room, items, customShapes, utilityRoutes, drawings, layers }),
+      [room, items, customShapes, utilityRoutes, drawings, layers]
     );
 
     // Coordinate layout inside SVG viewBox
@@ -466,8 +566,206 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
       setLiveHudBadge(null);
     };
 
+    // -------- DRAWING PEN geometry helpers --------
+    const collectionPoints = useMemo<Array<{ xM: number; zM: number }>>(() => {
+      const pts: Array<{ xM: number; zM: number }> = [];
+      items.forEach((it) => pts.push({ xM: it.xM, zM: it.zM }));
+      (room.pillars || []).forEach((p) => pts.push({ xM: p.xM, zM: p.zM }));
+      customShapes.forEach((s) => pts.push({ xM: s.xM, zM: s.zM }));
+      drawings.forEach((d) => {
+        pts.push(...d.points);
+        if (d.centerXM !== undefined && d.centerZM !== undefined) pts.push({ xM: d.centerXM, zM: d.centerZM });
+      });
+      return pts;
+    }, [items, room.pillars, customShapes, drawings]);
+
+    const shapeRects = useMemo(
+      () =>
+        customShapes.map((s) => {
+          const b = getDrawingBoundsForShape(s);
+          return b;
+        }),
+      [customShapes]
+    );
+
+    const snapDrawPoint = (raw: { xM: number; zM: number }, e: { ctrlKey?: boolean; metaKey?: boolean }, alignTo?: { xM: number; zM: number } | null) => {
+      return snapDrawingPoint(raw, {
+        snapSettings,
+        disableSnap: Boolean(e.ctrlKey || e.metaKey),
+        existingPoints: collectionPoints,
+        centers: drawings
+          .filter((d) => d.centerXM !== undefined && d.centerZM !== undefined)
+          .map((d) => ({ xM: d.centerXM as number, zM: d.centerZM as number })),
+        shapes: shapeRects,
+        alignTo: alignTo || null,
+        room,
+      });
+    };
+
+    const finishDrawingTool = (pts = drawPts, start = drawDragStart, cursor = drawCursor, free = freehandPts) => {
+      if (!activeDrawTool) return;
+      const meta = DRAW_TOOL_META[activeDrawTool];
+      const style = baseStyle(activeDrawTool);
+      const id = drawId();
+      const tool = activeDrawTool;
+
+      // Drag / two-point tools
+      if (tool === 'pen_line' || tool === 'pen_polyline' || tool === 'pen_dimension' || tool === 'pen_centerline' || tool === 'pen_guideline' || tool === 'pen_parallel' || tool === 'pen_offset') {
+        if (pts.length >= 2) {
+          const p1 = pts[0];
+          const p2 = pts[pts.length - 1];
+          if (distanceBetween(p1, p2) < 0.03) return;
+          if (tool === 'pen_parallel') {
+            const spacing = 0.5; // default; can be adjusted later
+            const [a, b] = buildParallelLine(p1, p2, spacing);
+            emitDrawing({ id, kind: 'line', points: [a, b], style: { ...style }, createdAt: new Date().toISOString() });
+            const [c, d] = buildParallelLine(p1, p2, -spacing);
+            emitDrawing({ id: drawId(), kind: 'line', points: [c, d], style: { ...style }, createdAt: new Date().toISOString() });
+          } else if (tool === 'pen_offset') {
+            const [a, b] = buildParallelLine(p1, p2, 0.5);
+            emitDrawing({ id, kind: 'line', points: [a, b], style: { ...style }, createdAt: new Date().toISOString() });
+          } else if (tool === 'pen_polyline' || meta.points === 'multi') {
+            emitDrawing({ id, kind: 'polyline', points: pts.map((p) => ({ ...p })), style, createdAt: new Date().toISOString() });
+          } else {
+            const kind = tool === 'pen_dimension' ? 'dimension' : tool === 'pen_centerline' ? 'centerline' : tool === 'pen_guideline' ? 'guideline' : 'line';
+            emitDrawing({ id, kind, points: [p1, p2], style, createdAt: new Date().toISOString() });
+          }
+        }
+        setDrawPts([]);
+        setDrawDragStart(null);
+        setDrawCursor(null);
+        setLiveHudBadge(null);
+        return;
+      }
+
+      // Two-point box tools (rectangle/square/circle/ellipse) use start + cursor
+      const a = start || pts[0] || null;
+      const b = cursor || pts[pts.length - 1] || null;
+      if (tool === 'pen_rectangle' || tool === 'pen_square') {
+        if (a && b) {
+          let end = b;
+          if (tool === 'pen_square') {
+            const dx = b.xM - a.xM;
+            const dz = b.zM - a.zM;
+            const side = Math.max(Math.abs(dx), Math.abs(dz));
+            end = { xM: a.xM + Math.sign(dx || 1) * side, zM: a.zM + Math.sign(dz || 1) * side };
+          }
+          const rectPts = buildRectanglePoints(a, end);
+          emitDrawing({ id, kind: 'rectangle', points: rectPts, style, createdAt: new Date().toISOString() });
+        }
+      } else if (tool === 'pen_circle') {
+        if (a && b) {
+          const radiusM = distanceBetween(a, b);
+          if (radiusM > 0.02) {
+            emitDrawing({ id, kind: 'circle', centerXM: a.xM, centerZM: a.zM, radiusM, points: buildCirclePoints(a, radiusM), style, createdAt: new Date().toISOString() });
+          }
+        }
+      } else if (tool === 'pen_ellipse') {
+        if (a && b) {
+          const rx = Math.abs(b.xM - a.xM);
+          const rz = Math.abs(b.zM - a.zM);
+          if (rx > 0.02 && rz > 0.02) {
+            emitDrawing({ id, kind: 'ellipse', centerXM: a.xM, centerZM: a.zM, radiusXM: rx, radiusZM: rz, points: buildEllipsePoints(a, rx, rz), style, createdAt: new Date().toISOString() });
+          }
+        }
+      } else if (tool === 'pen_arc' || tool === 'pen_doorswing') {
+        if (pts.length >= 3) {
+          const center = pts[0];
+          const startPt = pts[1];
+          const endPt = pts[2];
+          const radiusM = distanceBetween(center, startPt);
+          const startDeg = (Math.atan2(startPt.zM - center.zM, startPt.xM - center.xM) * 180) / Math.PI;
+          const endDeg = (Math.atan2(endPt.zM - center.zM, endPt.xM - center.xM) * 180) / Math.PI;
+          emitDrawing({
+            id,
+            kind: tool === 'pen_doorswing' ? 'doorswing' : 'arc',
+            centerXM: center.xM,
+            centerZM: center.zM,
+            radiusM,
+            startAngleDeg: startDeg,
+            endAngleDeg: endDeg,
+            points: buildArcPoints(center, radiusM, startDeg, endDeg),
+            style,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } else if (tool === 'pen_curve') {
+        if (pts.length >= 2) {
+          const curvePts = pts.length >= 3 ? buildSmoothCurvePoints(pts) : pts;
+          emitDrawing({ id, kind: 'curve', points: curvePts, style, createdAt: new Date().toISOString() });
+        }
+      } else if (tool === 'pen_polygon' || tool === 'pen_customshape') {
+        if (pts.length >= 3) {
+          emitDrawing({ id, kind: 'polygon', points: pts.map((p) => ({ ...p })), style, createdAt: new Date().toISOString() });
+        }
+      } else if (tool === 'pen_wall' || tool === 'pen_partition') {
+        if (a && b) {
+          emitDrawing({
+            id,
+            kind: 'wall',
+            points: [a, b],
+            thicknessM: tool === 'pen_partition' ? 0.1 : 0.12,
+            heightM: room.heightM,
+            extruded3D: true,
+            style: { ...style, presetId: tool === 'pen_partition' ? 'partition' : 'wall' },
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } else if (tool === 'pen_freehand') {
+        if (free.length >= 2) {
+          emitDrawing({ id, kind: 'freehand', points: free.map((p) => ({ ...p })), style, createdAt: new Date().toISOString() });
+        }
+      }
+      setDrawPts([]);
+      setDrawDragStart(null);
+      setDrawCursor(null);
+      setFreehandPts([]);
+      setIsDrawingFreehand(false);
+      setLiveHudBadge(null);
+    };
+
     const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
       const pt = clientToRoomMeters(e.clientX, e.clientY);
+
+      // DRAWING PEN tool takes precedence when active
+      if (activeDrawTool) {
+        if (!selectedDrawingId) setSelectedDrawingId(null);
+        const tool = activeDrawTool;
+        const snap = snapDrawPoint(pt, e, drawPts.length > 0 ? drawPts[drawPts.length - 1] : null);
+        const p = { xM: clamp(snap.xM, 0, room.lengthM), zM: clamp(snap.zM, 0, room.widthM) };
+
+        if (tool === 'pen_freehand') {
+          // Freehand: accumulate points while pointer held
+          setIsDrawingFreehand(true);
+          setFreehandPts([p]);
+          setDrawDragStart(p);
+          return;
+        }
+
+        if (tool === 'pen_arc' || tool === 'pen_doorswing') {
+          setDrawPts((curr) => [...curr, p]);
+          return;
+        }
+
+        if (tool === 'pen_polyline' || tool === 'pen_curve' || tool === 'pen_polygon' || tool === 'pen_customshape') {
+          setDrawPts((curr) => [...curr, p]);
+          return;
+        }
+
+        // two-click box/line tools
+        if (!drawDragStart) {
+          setDrawDragStart(p);
+          setDrawPts([p]);
+          setDrawCursor(p);
+        } else {
+          // second click completes the shape
+          let end = p;
+          if (e.shiftKey) end = constrainAngle(drawDragStart, p, 45);
+          setDrawCursor(end);
+          finishDrawingTool([drawDragStart, end], drawDragStart, end, freehandPts);
+        }
+        return;
+      }
 
       if (activeTool === 'pan' || e.button === 1) {
         setInteraction({
@@ -563,6 +861,10 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
     };
 
     const handleCanvasDoubleClick = () => {
+      if (activeDrawTool && DRAW_TOOL_META[activeDrawTool].points === 'multi' && drawPts.length >= 2) {
+        finishDrawingTool(drawPts, drawDragStart, drawCursor, freehandPts);
+        return;
+      }
       if (activeTool === 'draw_route' && draftRoutePts.length >= 2) {
         finishDraftRoute(draftRoutePts);
       } else if (activeTool === 'draw_shape' && (activeShapeKind === 'polygon' || activeShapeKind === 'freeform') && draftPolyPts.length >= 3) {
@@ -573,6 +875,52 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
     const handleCanvasPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
       const pt = clientToRoomMeters(e.clientX, e.clientY);
       setCursorMeters(pt);
+
+      // DRAWING PEN live preview tracking
+      if (activeDrawTool) {
+        if (activeDrawTool === 'pen_freehand' && isDrawingFreehand) {
+          setFreehandPts((curr) => [...curr, { xM: clamp(pt.xM, 0, room.lengthM), zM: clamp(pt.zM, 0, room.widthM) }]);
+          return;
+        }
+        const last = drawPts.length > 0 ? drawPts[drawPts.length - 1] : drawDragStart;
+        const snap = snapDrawPoint(pt, e, last);
+        let next = { xM: clamp(snap.xM, 0, room.lengthM), zM: clamp(snap.zM, 0, room.widthM) };
+        if (e.shiftKey && last) next = constrainAngle(last, next, 45);
+        setDrawCursor(next);
+        // Live HUD measurement
+        const meta = DRAW_TOOL_META[activeDrawTool];
+        if (activeDrawTool === 'pen_circle' && drawDragStart) {
+          const r = distanceBetween(drawDragStart, next);
+          setLiveHudBadge(`R: ${formatLength(r, unit)} · Ø ${formatLength(r * 2, unit)}`);
+        } else if ((activeDrawTool === 'pen_rectangle' || activeDrawTool === 'pen_square') && drawDragStart) {
+          const w = Math.abs(next.xM - drawDragStart.xM);
+          const h = Math.abs(next.zM - drawDragStart.zM);
+          setLiveHudBadge(`${formatLength(activeDrawTool === 'pen_square' ? Math.max(w, h) : w, unit)} × ${formatLength(activeDrawTool === 'pen_square' ? Math.max(w, h) : h, unit)}`);
+        } else if (activeDrawTool === 'pen_ellipse' && drawDragStart) {
+          setLiveHudBadge(`${formatLength(Math.abs(next.xM - drawDragStart.xM), unit)} × ${formatLength(Math.abs(next.zM - drawDragStart.zM), unit)}`);
+        } else if (last && (activeDrawTool === 'pen_line' || activeDrawTool === 'pen_dimension' || activeDrawTool === 'pen_wall' || activeDrawTool === 'pen_partition' || activeDrawTool === 'pen_centerline' || activeDrawTool === 'pen_guideline' || activeDrawTool === 'pen_parallel' || activeDrawTool === 'pen_offset')) {
+          setLiveHudBadge(`${formatLength(distanceBetween(last, next), unit)} · ${Math.round((Math.atan2(next.zM - last.zM, next.xM - last.xM) * 180) / Math.PI)}°`);
+        } else if ((activeDrawTool === 'pen_arc' || activeDrawTool === 'pen_doorswing') && drawPts.length >= 1) {
+          const c = drawPts[0];
+          const r = drawPts.length >= 2 ? distanceBetween(c, drawPts[1]) : distanceBetween(c, next);
+          setLiveHudBadge(`R: ${formatLength(r, unit)}`);
+        } else if (meta.points === 'multi' && drawPts.length >= 1) {
+          setLiveHudBadge(`${formatLength(distanceBetween(last || next, next), unit)} · ${drawPts.length + 1} pts`);
+        }
+        return;
+      }
+
+      // DRAWING move: drag an existing drawing
+      if (drawDragDrawing) {
+        const dx = pt.xM - drawDragDrawing.startX;
+        const dz = pt.zM - drawDragDrawing.startZ;
+        onUpdateDrawing?.(drawDragDrawing.id, {
+          points: drawDragDrawing.origPoints.map((p) => ({ xM: roundTo(p.xM + dx, 4), zM: roundTo(p.zM + dz, 4) })),
+          centerXM: drawDragDrawing.origCenterX !== undefined ? roundTo(drawDragDrawing.origCenterX + dx, 4) : undefined,
+          centerZM: drawDragDrawing.origCenterZ !== undefined ? roundTo(drawDragDrawing.origCenterZ + dz, 4) : undefined,
+        });
+        return;
+      }
 
       if (activeTool === 'measure' && measurePts && e.buttons === 1) {
         setMeasurePts({ a: measurePts.a, b: { xM: roundTo(pt.xM, 3), zM: roundTo(pt.zM, 3) } });
@@ -727,6 +1075,14 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
     };
 
     const handleCanvasPointerUp = () => {
+      if (activeDrawTool === 'pen_freehand' && isDrawingFreehand) {
+        finishDrawingTool(drawPts, drawDragStart, drawCursor, freehandPts);
+        return;
+      }
+      if (drawDragDrawing) {
+        setDrawDragDrawing(null);
+        return;
+      }
       if (!interaction) return;
 
       if (interaction.mode === 'marquee') {
@@ -1127,8 +1483,9 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
       return null;
     }, [effectiveSelectedRefs, items, room.pillars, customShapes, layers]);
 
-    const cursorClass =
-      activeTool === 'pan'
+    const cursorClass = activeDrawTool
+      ? 'cursor-crosshair'
+      : activeTool === 'pan'
         ? 'cursor-grab'
         : activeTool === 'draw_wall' || activeTool === 'draw_route' || activeTool === 'draw_shape' || activeTool === 'measure' || activeTool.startsWith('place_')
         ? 'cursor-crosshair'
@@ -1175,6 +1532,49 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
         </div>
 
         {/* Active Drawing Prompt Bar */}
+        {activeDrawTool && (
+          <div
+            data-testid="draw-pen-prompt"
+            className="absolute top-2.5 left-2.5 z-20 bg-blue-950 text-white border border-blue-700 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-2 shadow-sm"
+          >
+            <span>{DRAW_TOOL_META[activeDrawTool].label}</span>
+            <span className="text-blue-200 font-normal">
+              {DRAW_TOOL_META[activeDrawTool].points === 'multi'
+                ? `Click points (${drawPts.length}) · Enter / double-click to finish · Esc cancel`
+                : DRAW_TOOL_META[activeDrawTool].points === 3
+                ? `Click ${drawPts.length === 0 ? 'centre' : drawPts.length === 1 ? 'start point' : 'end point'}${drawPts.length >= 2 ? ` (${drawPts.length})` : ''} · Esc cancel`
+                : drawDragStart
+                ? 'Click to finish · Shift = 45° · Esc cancel'
+                : 'Click on floor plan to start · Shift = 45° · Ctrl = no snap'}
+            </span>
+            {drawPts.length >= 2 && (
+              <button
+                type="button"
+                data-testid="finish-draw-btn"
+                onClick={() => finishDrawingTool(drawPts, drawDragStart, drawCursor, freehandPts)}
+                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" /> Finish
+              </button>
+            )}
+            {(drawPts.length > 0 || drawDragStart) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawPts([]);
+                  setDrawDragStart(null);
+                  setDrawCursor(null);
+                  setFreehandPts([]);
+                  setLiveHudBadge(null);
+                }}
+                className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                title="Cancel (Esc)"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
         {(activeTool === 'draw_route' || activeTool === 'draw_wall' || activeTool === 'draw_shape' || activeTool === 'measure' || activeTool.startsWith('place_')) && (
           <div className="absolute top-2.5 left-2.5 z-20 bg-slate-900 text-white border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-2 shadow-sm">
             {activeTool === 'draw_route' && (
@@ -1621,6 +2021,218 @@ export const Planner2DCanvas = forwardRef<Planner2DCanvasHandle, Planner2DCanvas
                 </g>
               );
             })}
+
+          {/* PROFESSIONAL CAD DRAWING PEN — vector drawings */}
+          {drawings.map((d) => {
+            if (d.hidden) return null;
+            const isSelected = selectedDrawingId === d.id;
+            const strokeW = Math.max(1, ((d.style.strokeWidthMm ?? 1.5) / 1000) * baseScale);
+            const dash = getDashArray(d.style.strokeStyle);
+            const stroke = isSelected ? '#2563eb' : d.style.strokeColor;
+            const opacity = d.style.opacity ?? 1;
+            const fill = d.style.fillTransparent ? 'none' : d.style.fillColor || 'none';
+            const ptsStr = d.points.map((p) => `${toPxX(p.xM)},${toPxY(p.zM)}`).join(' ');
+
+            const activateDrawing = (e: React.PointerEvent) => {
+              if (activeDrawTool) return;
+              e.stopPropagation();
+              setSelectedDrawingId(d.id);
+              onSelectDrawing?.(d.id);
+              if (!d.locked && e.button === 0) {
+                const pt = clientToRoomMeters(e.clientX, e.clientY);
+                setDrawDragDrawing({
+                  id: d.id,
+                  startX: pt.xM,
+                  startZ: pt.zM,
+                  origPoints: d.points.map((p) => ({ ...p })),
+                  origCenterX: d.centerXM,
+                  origCenterZ: d.centerZM,
+                });
+              }
+            };
+
+            const commonProps = {
+              stroke,
+              strokeWidth: isSelected ? strokeW + 1.5 : strokeW,
+              strokeDasharray: dash,
+              strokeLinecap: d.style.lineCap || 'round',
+              opacity,
+              fill,
+              style: { cursor: activeDrawTool ? 'crosshair' : d.locked ? 'not-allowed' : 'move' } as React.CSSProperties,
+            };
+
+            const isClosedShape = ['rectangle', 'polygon', 'circle', 'ellipse'].includes(d.kind);
+
+            return (
+              <g key={d.id} data-testid={`cad-drawing-${d.id}`} onPointerDown={activateDrawing}>
+                {d.kind === 'circle' && d.centerXM !== undefined && d.radiusM !== undefined ? (
+                  <circle
+                    cx={toPxX(d.centerXM)}
+                    cy={toPxY(d.centerZM ?? 0)}
+                    r={d.radiusM * baseScale}
+                    {...commonProps}
+                  />
+                ) : d.kind === 'ellipse' && d.centerXM !== undefined ? (
+                  <ellipse
+                    cx={toPxX(d.centerXM)}
+                    cy={toPxY(d.centerZM ?? 0)}
+                    rx={(d.radiusXM ?? 0.1) * baseScale}
+                    ry={(d.radiusZM ?? 0.1) * baseScale}
+                    {...commonProps}
+                  />
+                ) : isClosedShape ? (
+                  <polygon points={ptsStr} {...commonProps} />
+                ) : (
+                  <polyline points={ptsStr} {...commonProps} fill="none" />
+                )}
+                {d.kind === 'dimension' && d.points.length >= 2 && (
+                  <text
+                    x={(toPxX(d.points[0].xM) + toPxX(d.points[1].xM)) / 2}
+                    y={(toPxY(d.points[0].zM) + toPxY(d.points[1].zM)) / 2 - 6}
+                    textAnchor="middle"
+                    fill={stroke}
+                    fontSize={10}
+                    fontWeight="bold"
+                    pointerEvents="none"
+                  >
+                    {formatLength(distanceBetween(d.points[0], d.points[1]), unit)}
+                  </text>
+                )}
+                {d.kind === 'wall' && d.points.length >= 2 && (
+                  <text
+                    x={(toPxX(d.points[0].xM) + toPxX(d.points[1].xM)) / 2}
+                    y={(toPxY(d.points[0].zM) + toPxY(d.points[1].zM)) / 2 - 6}
+                    textAnchor="middle"
+                    fill={stroke}
+                    fontSize={8.5}
+                    fontWeight="bold"
+                    pointerEvents="none"
+                  >
+                    {d.name || (d.extruded3D ? '3D Wall' : 'Wall')}
+                  </text>
+                )}
+                {d.kind === 'centerline' && d.points.length >= 2 && (
+                  <text
+                    x={(toPxX(d.points[0].xM) + toPxX(d.points[1].xM)) / 2}
+                    y={(toPxY(d.points[0].zM) + toPxY(d.points[1].zM)) / 2 - 6}
+                    textAnchor="middle"
+                    fill={stroke}
+                    fontSize={8}
+                    fontWeight="bold"
+                    pointerEvents="none"
+                  >
+                    CL
+                  </text>
+                )}
+                {isSelected && (
+                  <circle
+                    cx={toPxX(d.points[0]?.xM ?? d.centerXM ?? 0)}
+                    cy={toPxY(d.points[0]?.zM ?? d.centerZM ?? 0)}
+                    r={4.5}
+                    fill="#ffffff"
+                    stroke="#2563eb"
+                    strokeWidth={1.5}
+                    pointerEvents="none"
+                  />
+                )}
+              </g>
+            );
+          })}
+
+          {/* Live Drawing Preview (while a tool is active) */}
+          {activeDrawTool && (() => {
+            const meta = DRAW_TOOL_META[activeDrawTool];
+            const style = baseStyle(activeDrawTool);
+            const cursor = drawCursor;
+            const sw = Math.max(1, (style.strokeWidthMm / 1000) * baseScale);
+            const dash = getDashArray(style.strokeStyle);
+            const previewColor = style.strokeColor;
+
+            if (activeDrawTool === 'pen_freehand' && freehandPts.length >= 1) {
+              return (
+                <polyline
+                  points={freehandPts.map((p) => `${toPxX(p.xM)},${toPxY(p.zM)}`).join(' ')}
+                  fill="none"
+                  stroke={previewColor}
+                  strokeWidth={sw}
+                  strokeDasharray={dash}
+                  opacity={0.8}
+                  pointerEvents="none"
+                />
+              );
+            }
+
+            const anchor = drawPts.length > 0 ? drawPts[drawPts.length - 1] : drawDragStart;
+            if (!anchor || !cursor) return null;
+
+            if (activeDrawTool === 'pen_circle') {
+              const r = distanceBetween(anchor, cursor);
+              return (
+                <g pointerEvents="none">
+                  <circle cx={toPxX(anchor.xM)} cy={toPxY(anchor.zM)} r={r * baseScale} fill={style.fillTransparent ? 'none' : style.fillColor || 'none'} fillOpacity={0.25} stroke={previewColor} strokeWidth={sw} strokeDasharray="6 4" />
+                  <line x1={toPxX(anchor.xM)} y1={toPxY(anchor.zM)} x2={toPxX(cursor.xM)} y2={toPxY(cursor.zM)} stroke={previewColor} strokeWidth={1} strokeDasharray="2 3" />
+                </g>
+              );
+            }
+            if (activeDrawTool === 'pen_ellipse') {
+              const rx = Math.abs(cursor.xM - anchor.xM);
+              const rz = Math.abs(cursor.zM - anchor.zM);
+              return (
+                <ellipse cx={toPxX(anchor.xM)} cy={toPxY(anchor.zM)} rx={rx * baseScale} ry={rz * baseScale} fill="none" stroke={previewColor} strokeWidth={sw} strokeDasharray="6 4" pointerEvents="none" />
+              );
+            }
+            if (activeDrawTool === 'pen_rectangle' || activeDrawTool === 'pen_square') {
+              const rectPts = buildRectanglePoints(anchor, cursor);
+              return (
+                <polygon
+                  points={rectPts.map((p) => `${toPxX(p.xM)},${toPxY(p.zM)}`).join(' ')}
+                  fill={style.fillTransparent ? 'none' : style.fillColor || 'none'}
+                  fillOpacity={0.25}
+                  stroke={previewColor}
+                  strokeWidth={sw}
+                  strokeDasharray="6 4"
+                  pointerEvents="none"
+                />
+              );
+            }
+            if (activeDrawTool === 'pen_arc' || activeDrawTool === 'pen_doorswing') {
+              if (drawPts.length >= 1) {
+                const c = drawPts[0];
+                if (drawPts.length === 1) {
+                  const r = distanceBetween(c, cursor);
+                  return (
+                    <g pointerEvents="none">
+                      <circle cx={toPxX(c.xM)} cy={toPxY(c.zM)} r={r * baseScale} fill="none" stroke={previewColor} strokeWidth={1} strokeDasharray="2 4" />
+                    </g>
+                  );
+                }
+                const startPt = drawPts[1];
+                const r = distanceBetween(c, startPt);
+                const sDeg = (Math.atan2(startPt.zM - c.zM, startPt.xM - c.xM) * 180) / Math.PI;
+                const eDeg = (Math.atan2(cursor.zM - c.zM, cursor.xM - c.xM) * 180) / Math.PI;
+                const arcPts = buildArcPoints(c, r, sDeg, eDeg);
+                return (
+                  <polyline points={arcPts.map((p) => `${toPxX(p.xM)},${toPxY(p.zM)}`).join(' ')} fill="none" stroke={previewColor} strokeWidth={sw} strokeDasharray="5 4" pointerEvents="none" />
+                );
+              }
+            }
+            if (meta.points === 'multi') {
+              const all = [...drawPts, cursor];
+              const ptsStr = all.map((p) => `${toPxX(p.xM)},${toPxY(p.zM)}`).join(' ');
+              return (
+                <g pointerEvents="none">
+                  <polyline points={ptsStr} fill="none" stroke={previewColor} strokeWidth={sw} strokeDasharray="6 4" />
+                  {all.map((p, i) => (
+                    <circle key={i} cx={toPxX(p.xM)} cy={toPxY(p.zM)} r={3} fill="#ffffff" stroke={previewColor} strokeWidth={1.5} />
+                  ))}
+                </g>
+              );
+            }
+            // default line-like preview
+            return (
+              <line x1={toPxX(anchor.xM)} y1={toPxY(anchor.zM)} x2={toPxX(cursor.xM)} y2={toPxY(cursor.zM)} stroke={previewColor} strokeWidth={sw} strokeDasharray={dash || "6 4"} pointerEvents="none" />
+            );
+          })()}
 
           {/* Placed KitchKraft Equipment Items */}
           {equipLayer.visible &&

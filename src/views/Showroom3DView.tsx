@@ -3,8 +3,6 @@ import { CinematicHeading, CinematicSubtitle } from '../components/common/Cinema
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import {
   ArrowLeft,
   Box,
@@ -53,17 +51,8 @@ import {
 } from '../three/showroomLighting';
 import {
   applyShowroomPbrMaterials,
-  enforceImportedStainlessSteelPbr,
   StainlessSteelFinish,
 } from '../three/showroomPbrMaterials';
-import {
-  buildSampleEquipmentGlbBuffer,
-  loadEquipmentGlbFromUrl,
-  parseEquipmentGlbBuffer,
-  prepareLoadedGltfEquipment,
-  validateGlbModelUrl,
-  validateLocalGlbFile,
-} from '../three/showroomGltfPipeline';
 import {
   computeShowroomCameraPose,
   SHOWROOM_CAMERA_PRESETS,
@@ -256,20 +245,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
   const [cameraFollowLightEnabled, setCameraFollowLightEnabled] = useState<boolean>(true);
   const [metalFinish, setMetalFinish] = useState<StainlessSteelFinish>('polished');
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [modelLoadingPct, setModelLoadingPct] = useState<number | null>(null);
-  const [loadedModelKind, setLoadedModelKind] = useState<'glb' | 'procedural'>('procedural');
-  const [customGlbPreview, setCustomGlbPreview] = useState<{
-    name: string;
-    cacheKey: string;
-  } | null>(null);
-  const [glbMeshStats, setGlbMeshStats] = useState<{
-    meshCount: number;
-    enforcedStainless: boolean;
-  } | null>(null);
-  const [glbMenuOpen, setGlbMenuOpen] = useState<boolean>(false);
-  const [glbUrlInput, setGlbUrlInput] = useState<string>('');
-  const [glbLoadError, setGlbLoadError] = useState<string | null>(null);
-  const [isDraggingGlb, setIsDraggingGlb] = useState<boolean>(false);
   const [mobileCatalogOpen, setMobileCatalogOpen] = useState<boolean>(false);
   const [failedImgUrls, setFailedImgUrls] = useState<Record<string, boolean>>({});
   const markImgFailed = (url: string) =>
@@ -342,15 +317,11 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     }
   }, [selectedProduct, selectedProductId]);
 
-  // Reset active dimensions, image, custom GLB preview & exploded state whenever selected product changes
+  // Reset active dimensions, image & exploded state whenever selected product changes
   useEffect(() => {
     setActiveImageIdx(0);
     setExploded(0);
     setDimError(null);
-    setCustomGlbPreview(null);
-    setGlbMeshStats(null);
-    setGlbMenuOpen(false);
-    setGlbLoadError(null);
     if (selectedProduct) {
       const resolved = resolveEquipmentDimensionsM(selectedProduct);
       setCustomDimsM({
@@ -364,13 +335,10 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
   // Three.js Refs
   const showroomContainerRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const glbFileInputRef = useRef<HTMLInputElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const gltfLoaderRef = useRef<GLTFLoader | null>(null);
-  const gltfSceneCacheRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
   const cameraDirectionalLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lightingRigRef = useRef<ShowroomLightingRig | null>(null);
@@ -385,7 +353,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
   const requestRenderRef = useRef<() => void>(() => {});
   const isSoftwareGlRef = useRef<boolean>(false);
   const [stageReady, setStageReady] = useState(0);
-  const [gltfLoaderReady, setGltfLoaderReady] = useState(0);
 
   lightingPresetRef.current = lightingPreset;
   cameraFollowEnabledRef.current = cameraFollowLightEnabled;
@@ -516,18 +483,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     lightingRig.setCameraFollowEnabled(cameraFollowEnabledRef.current);
     lightingRig.updateCameraFollow(camera, controls.target);
     lightingRigRef.current = lightingRig;
-
-    // Initialize GLTFLoader (+ DRACOLoader) scoped to #showroom-view-container for dynamic .glb loading
-    THREE.Cache.enabled = true;
-    const loadingManager = new THREE.LoadingManager();
-    const dracoLoader = new DRACOLoader(loadingManager);
-    dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
-
-    const gltfLoader = new GLTFLoader(loadingManager);
-    gltfLoader.setCrossOrigin('anonymous');
-    gltfLoader.setDRACOLoader(dracoLoader);
-    gltfLoaderRef.current = gltfLoader;
-    showroomContainer.setAttribute('data-gltf-loader', 'ready');
 
     // Architectural Showroom Floor & Plinth
     const floor = new THREE.Mesh(
@@ -683,7 +638,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     ro.observe(container);
 
     setStageReady((v) => v + 1);
-    setGltfLoaderReady((v) => v + 1);
     requestRender();
 
     return () => {
@@ -695,21 +649,12 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
       controls.removeEventListener('change', requestRender);
       controls.removeEventListener('start', onControlsStart);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
-      showroomContainer.removeAttribute('data-gltf-loader');
-      showroomContainer.removeAttribute('data-glb-status');
-      showroomContainer.removeAttribute('data-loaded-model-kind');
       if (modelRootRef.current) {
         disposeObject3D(modelRootRef.current);
       }
       if (guidesRootRef.current) {
         disposeObject3D(guidesRootRef.current);
       }
-      gltfSceneCacheRef.current.forEach((cachedScene) => {
-        disposeObject3D(cachedScene);
-      });
-      gltfSceneCacheRef.current.clear();
-      dracoLoader.dispose();
-      gltfLoaderRef.current = null;
       lightingRig.dispose();
       lightingRigRef.current = null;
       ambientLightRef.current = null;
@@ -779,31 +724,15 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     requestRenderRef.current();
   };
 
-  // Initialize/use GLTFLoader within #showroom-view-container to dynamically fetch & display .glb equipment models
+  // Mount the procedural (parametric) 3D equipment model for the selected product.
+  // Note: .GLB / GLTF model loading has been removed; all equipment renders as
+  // the parametric SS-304 procedural geometry built from its catalog dimensions.
   useEffect(() => {
     if (activeSection !== 'explore') return;
     const showroomContainer =
       showroomContainerRef.current || document.getElementById('showroom-view-container');
     const modelRoot = modelRootRef.current;
     if (!showroomContainer || !modelRoot || !selectedProduct || webglError) return;
-
-    let cancelled = false;
-    let localDracoLoader: DRACOLoader | null = null;
-    setModelLoadingPct(null);
-
-    // Ensure GLTFLoader is initialized within #showroom-view-container even if stage init raced
-    let loader = gltfLoaderRef.current;
-    if (!loader) {
-      THREE.Cache.enabled = true;
-      const loadingManager = new THREE.LoadingManager();
-      localDracoLoader = new DRACOLoader(loadingManager);
-      localDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
-      loader = new GLTFLoader(loadingManager);
-      loader.setCrossOrigin('anonymous');
-      loader.setDRACOLoader(localDracoLoader);
-      gltfLoaderRef.current = loader;
-      showroomContainer.setAttribute('data-gltf-loader', 'ready');
-    }
 
     while (modelRoot.children.length > 0) {
       const child = modelRoot.children[0];
@@ -812,8 +741,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     }
 
     const { lengthM: L, widthM: B, heightM: H } = customDimsM;
-    const containerGlbUrl = showroomContainer.getAttribute('data-glb-url');
-    const safeGlbUrl = sanitizeAssetUrl(selectedProduct.model3dUrl || containerGlbUrl);
     const archetype = inferEquipmentArchetype(selectedProduct);
 
     // Scale exhibition plinth & lighting rig (shadow frustum, softbox, contact shadow) to equipment dimensions
@@ -828,287 +755,46 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     }
     lightingRigRef.current?.fitToEquipment(L, B, H);
 
-    const mountParametricEquipment = (statusAttr: 'procedural' | 'fallback' = 'procedural') => {
-      if (cancelled || !modelRootRef.current) return;
-      const eqGroup = buildCommercialEquipment3D({
-        archetype,
-        lengthM: L,
-        widthM: B,
-        heightM: H,
-        isSoftwareGl: isSoftwareGlRef.current,
-        studioGrounded: true,
-      });
-      applyShowroomPbrMaterials(eqGroup, {
-        finish: metalFinishRef.current,
-        isSoftwareGl: isSoftwareGlRef.current,
-        renderer: rendererRef.current || undefined,
-      });
-      if (exploded > 0) {
-        applyEquipmentExplodeFactor(eqGroup, exploded);
-      }
-      modelRoot.add(eqGroup);
-      showroomContainer.setAttribute('data-loaded-model-kind', 'procedural');
-      showroomContainer.setAttribute('data-glb-status', statusAttr);
-      setLoadedModelKind('procedural');
-      setGlbMeshStats(null);
-      setModelLoadingPct(null);
-      requestRenderRef.current();
-    };
-
-    const mountPreparedGltfScene = (sourceScene: THREE.Object3D) => {
-      if (cancelled || !modelRootRef.current) return;
-      const prepared = prepareLoadedGltfEquipment(sourceScene, {
-        targetDims: { lengthM: L, widthM: B, heightM: H },
-        preserveAspect: false,
-        finish: metalFinishRef.current,
-        isSoftwareGl: isSoftwareGlRef.current,
-        renderer: rendererRef.current || undefined,
-        enforceStainlessSteel: true,
-      });
-      if (!prepared) {
-        setGlbLoadError('Loaded GLB asset contained no valid 3D mesh geometry. Showing parametric 3D model.');
-        mountParametricEquipment('fallback');
-        return;
-      }
-      modelRoot.add(prepared.group);
-      lightingRigRef.current?.fitToEquipment(
-        prepared.fittedDimsM.lengthM,
-        prepared.fittedDimsM.widthM,
-        prepared.fittedDimsM.heightM
-      );
-      showroomContainer.setAttribute('data-loaded-model-kind', 'glb');
-      showroomContainer.setAttribute('data-glb-status', 'loaded');
-      setGlbLoadError(null);
-      setLoadedModelKind('glb');
-      setGlbMeshStats({
-        meshCount: prepared.meshCount,
-        enforcedStainless: prepared.enforcedStainless,
-      });
-      setModelLoadingPct(null);
-      requestRenderRef.current();
-    };
-
-    // Priority 1: Locally loaded or URL-loaded dynamic .GLB preview inside #showroom-view-container
-    if (customGlbPreview) {
-      const cachedLocal = gltfSceneCacheRef.current.get(customGlbPreview.cacheKey);
-      if (cachedLocal) {
-        mountPreparedGltfScene(cachedLocal);
-      } else {
-        setCustomGlbPreview(null);
-        mountParametricEquipment('procedural');
-      }
-      return () => {
-        cancelled = true;
-        if (localDracoLoader) {
-          localDracoLoader.dispose();
-          if (gltfLoaderRef.current === loader) gltfLoaderRef.current = null;
-        }
-      };
+    const eqGroup = buildCommercialEquipment3D({
+      archetype,
+      lengthM: L,
+      widthM: B,
+      heightM: H,
+      isSoftwareGl: isSoftwareGlRef.current,
+      studioGrounded: true,
+    });
+    applyShowroomPbrMaterials(eqGroup, {
+      finish: metalFinishRef.current,
+      isSoftwareGl: isSoftwareGlRef.current,
+      renderer: rendererRef.current || undefined,
+    });
+    if (exploded > 0) {
+      applyEquipmentExplodeFactor(eqGroup, exploded);
     }
-
-    // Priority 2: Dynamic .GLB equipment asset URL / data URI loaded via GLTFLoader
-    if (safeGlbUrl) {
-      const cachedRemote = gltfSceneCacheRef.current.get(safeGlbUrl);
-      if (cachedRemote) {
-        mountPreparedGltfScene(cachedRemote);
-      } else {
-        showroomContainer.setAttribute('data-glb-status', 'loading');
-        setModelLoadingPct(15);
-        setGlbLoadError(null);
-        void loadEquipmentGlbFromUrl(loader, safeGlbUrl, (pct) => {
-          if (!cancelled) setModelLoadingPct(pct);
-        })
-          .then((gltf) => {
-            if (cancelled || !modelRootRef.current) return;
-            gltfSceneCacheRef.current.set(safeGlbUrl, gltf.scene);
-            mountPreparedGltfScene(gltf.scene);
-          })
-          .catch(() => {
-            if (cancelled) return;
-            setGlbLoadError('Could not fetch remote GLB asset. Showing interactive parametric 3D model.');
-            mountParametricEquipment('fallback');
-          });
-      }
-    } else {
-      mountParametricEquipment('procedural');
-    }
-
-    return () => {
-      cancelled = true;
-      if (localDracoLoader) {
-        localDracoLoader.dispose();
-        if (gltfLoaderRef.current === loader) gltfLoaderRef.current = null;
-      }
-    };
+    modelRoot.add(eqGroup);
+    requestRenderRef.current();
   }, [
     activeSection,
     stageReady,
-    gltfLoaderReady,
     selectedProduct?.id,
-    selectedProduct?.model3dUrl,
-    selectedProduct?.model3dArchetype,
-    customGlbPreview?.cacheKey,
     customDimsM.lengthM,
     customDimsM.widthM,
     customDimsM.heightM,
     webglError,
   ]);
 
-  // Shared post-parse commit for any dynamically imported .GLB/.GLTF scene
-  const commitImportedGlbScene = (gltfScene: THREE.Object3D, displayName: string, cacheKey: string) => {
-    const probe = prepareLoadedGltfEquipment(gltfScene, {
-      targetDims: customDimsM,
-      preserveAspect: true,
-      finish: metalFinishRef.current,
-      isSoftwareGl: isSoftwareGlRef.current,
-      renderer: rendererRef.current || undefined,
-      enforceStainlessSteel: true,
-    });
-    if (!probe) {
-      setModelLoadingPct(null);
-      setGlbLoadError('GLB file parsed cleanly but had no renderable meshes.');
-      onNotify?.('No renderable 3D mesh found in selected GLB file.', 'error');
-      return;
-    }
-    // Dispose the temporary probe group; the mount effect will clone & render from cache cleanly
-    disposeObject3D(probe.group);
-
-    gltfSceneCacheRef.current.set(cacheKey, gltfScene);
-    setCustomDimsM(probe.fittedDimsM);
-    setCustomGlbPreview({ name: displayName, cacheKey });
-    setGlbMeshStats({
-      meshCount: probe.meshCount,
-      enforcedStainless: probe.enforcedStainless,
-    });
-    setGlbMenuOpen(false);
-    setCameraPreset('perspective45');
-    frameCameraForDims(
-      'perspective45',
-      probe.fittedDimsM.lengthM,
-      probe.fittedDimsM.widthM,
-      probe.fittedDimsM.heightM,
-      { immediate: true }
-    );
-    setModelLoadingPct(null);
-    onNotify?.(
-      `Loaded ${displayName} (${probe.meshCount} meshes) with enforced high-reflectivity SS-304 PBR materials.`,
-      'success'
-    );
-  };
-
-  // Dynamically load a local .GLB/.GLTF commercial equipment file directly via GLTFLoader.parse
-  const handleLocalGlbFile = async (file: File | null) => {
-    if (!file) return;
-    const check = validateLocalGlbFile(file);
-    if (!check.valid) {
-      const msg = check.error || 'Invalid 3D file format.';
-      setGlbLoadError(msg);
-      onNotify?.(msg, 'error');
-      return;
-    }
-
-    const loader = gltfLoaderRef.current;
-    if (!loader) {
-      setGlbLoadError('3D viewport loader is not ready yet. Please try again.');
-      return;
-    }
-
-    setGlbLoadError(null);
-    setModelLoadingPct(20);
-    try {
-      const buffer = await file.arrayBuffer();
-      setModelLoadingPct(65);
-      const gltf = await parseEquipmentGlbBuffer(loader, buffer, '');
-      commitImportedGlbScene(gltf.scene, file.name, `local:${file.name}:${file.size}:${Date.now()}`);
-    } catch {
-      setModelLoadingPct(null);
-      setGlbLoadError(`Failed to parse "${file.name}". Please ensure it is a valid binary .GLB or .GLTF file.`);
-      onNotify?.(`Unable to parse ${file.name} as a valid GLB/GLTF model.`, 'error');
-    }
-  };
-
-  // Dynamically fetch and load a remote .GLB/.GLTF equipment asset URL via GLTFLoader.load
-  const handleRemoteGlbUrl = async (rawUrl: string) => {
-    const check = validateGlbModelUrl(rawUrl);
-    if (!check.valid || !check.normalizedUrl) {
-      const msg = check.error || 'Please provide a valid .glb or .gltf URL.';
-      setGlbLoadError(msg);
-      onNotify?.(msg, 'error');
-      return;
-    }
-
-    const loader = gltfLoaderRef.current;
-    if (!loader) {
-      setGlbLoadError('3D viewport loader is not ready yet. Please try again.');
-      return;
-    }
-
-    const url = check.normalizedUrl;
-    const label = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || 'equipment.glb');
-    setGlbLoadError(null);
-    setModelLoadingPct(15);
-
-    try {
-      const cached = gltfSceneCacheRef.current.get(url);
-      if (cached) {
-        commitImportedGlbScene(cached, label, url);
-        return;
-      }
-      const gltf = await loadEquipmentGlbFromUrl(loader, url, (pct) => setModelLoadingPct(pct));
-      commitImportedGlbScene(gltf.scene, label, url);
-    } catch {
-      setModelLoadingPct(null);
-      setGlbLoadError(`Could not load "${label}" from URL. Verify CORS access and valid .GLB/.GLTF format.`);
-      onNotify?.(`Failed to fetch ${label} via GLTFLoader.`, 'error');
-    }
-  };
-
-  // Generate an in-memory binary .GLB from the active equipment (with raw matte CAD surfaces)
-  // and round-trip it through GLTFLoader.parse -> custom SS-304 PBR material helper.
-  const handleLoadSampleGlb = async () => {
-    const loader = gltfLoaderRef.current;
-    const modelRoot = modelRootRef.current;
-    if (!loader || !modelRoot || modelRoot.children.length === 0) {
-      setGlbLoadError('3D viewport loader is not ready yet. Please try again.');
-      return;
-    }
-    setGlbLoadError(null);
-    setModelLoadingPct(25);
-    try {
-      const glbBuffer = await buildSampleEquipmentGlbBuffer(modelRoot);
-      setModelLoadingPct(70);
-      const gltf = await parseEquipmentGlbBuffer(loader, glbBuffer, '');
-      const slug = (selectedProduct?.sku || selectedArchetype || 'equipment')
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-');
-      const fileName = `${slug}-ss304.glb`;
-      commitImportedGlbScene(gltf.scene, fileName, `sample:${fileName}:${Date.now()}`);
-    } catch {
-      setModelLoadingPct(null);
-      setGlbLoadError('Unable to synthesize sample binary .GLB equipment asset.');
-    }
-  };
-
   // Re-apply PBR stainless steel finish live without recreating geometry or camera
   useEffect(() => {
     if (activeSection !== 'explore') return;
     const modelRoot = modelRootRef.current;
     if (!modelRoot || modelRoot.children.length === 0) return;
-    if (loadedModelKind === 'glb') {
-      enforceImportedStainlessSteelPbr(modelRoot, {
-        finish: metalFinish,
-        isSoftwareGl: isSoftwareGlRef.current,
-        renderer: rendererRef.current || undefined,
-      });
-    } else {
-      applyShowroomPbrMaterials(modelRoot, {
-        finish: metalFinish,
-        isSoftwareGl: isSoftwareGlRef.current,
-        renderer: rendererRef.current || undefined,
-      });
-    }
+    applyShowroomPbrMaterials(modelRoot, {
+      finish: metalFinish,
+      isSoftwareGl: isSoftwareGlRef.current,
+      renderer: rendererRef.current || undefined,
+    });
     requestRenderRef.current();
-  }, [metalFinish, loadedModelKind, activeSection]);
+  }, [metalFinish, activeSection]);
 
   // Reframe camera cleanly when selecting a new product
   useEffect(() => {
@@ -1155,18 +841,18 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
     webglError,
   ]);
 
-  // Apply exploded view offset for procedural 3D equipment models
+  // Apply exploded view offset for the procedural 3D equipment model
   useEffect(() => {
     if (activeSection !== 'explore') return;
     const modelRoot = modelRootRef.current;
-    if (!modelRoot || loadedModelKind !== 'procedural') return;
+    if (!modelRoot) return;
     modelRoot.children.forEach((child) => {
       if (child instanceof THREE.Group) {
         applyEquipmentExplodeFactor(child, exploded);
       }
     });
     requestRenderRef.current();
-  }, [exploded, loadedModelKind, activeSection]);
+  }, [exploded, activeSection]);
 
   // Snap camera smoothly to a predefined angle (Top, Front, 45° Perspective, Side)
   const applyCameraPreset = (preset: ShowroomCameraPresetId) => {
@@ -1589,12 +1275,12 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
                             )}
                             <span
                               className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                                integrity.hasVerified3dModel
+                                integrity.hasVerifiedDimensions
                                   ? 'bg-emerald-900/90 text-emerald-300 border border-emerald-700'
                                   : 'bg-amber-950/90 text-amber-300 border border-amber-700'
                               }`}
                             >
-                              {integrity.hasVerified3dModel ? 'CAD .GLB' : 'Pending 3D Model'}
+                              {integrity.hasVerifiedDimensions ? 'Parametric 3D' : 'Pending 3D Model'}
                             </span>
                           </div>
                         </div>
@@ -1607,213 +1293,19 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
           </aside>
 
           {/* CENTER STAGE: Interactive 3D Equipment Stage with Live L/B/H Dimension Guides */}
-          <section
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (!isDraggingGlb) setIsDraggingGlb(true);
-            }}
-            onDragLeave={(e) => {
-              if (e.currentTarget === e.target) setIsDraggingGlb(false);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDraggingGlb(false);
-              const droppedFile = e.dataTransfer?.files?.[0] || null;
-              if (droppedFile) {
-                void handleLocalGlbFile(droppedFile);
-              }
-            }}
-            className="lg:col-span-6 relative bg-slate-950 flex flex-col min-h-[460px] lg:min-h-0 lg:h-full overflow-hidden"
-          >
-            {/* Hidden file picker for dynamic local .GLB/.GLTF equipment inspection */}
-            <input
-              ref={glbFileInputRef}
-              type="file"
-              accept=".glb,.gltf"
-              aria-label="Load local GLB 3D equipment model"
-              data-testid="showroom-glb-file-input"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0] || null;
-                e.target.value = '';
-                if (file) void handleLocalGlbFile(file);
-              }}
-            />
-
-            {/* Top Viewport Overlay Row: Model Provenance + GLB Loader (Left) & Camera Angle Presets (Right) */}
+          <section className="lg:col-span-6 relative bg-slate-950 flex flex-col min-h-[460px] lg:min-h-0 lg:h-full overflow-hidden">
+            {/* Top Viewport Overlay Row: Model Provenance (Left) & Camera Angle Presets (Right) */}
             <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
               <div className="pointer-events-auto flex flex-wrap items-center gap-2 max-w-full relative">
                 <div
                   data-testid="showroom-model-provenance"
                   className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-bold flex items-center gap-1.5 min-w-0 max-w-[290px]"
                 >
-                  {loadedModelKind === 'glb' ? (
-                    <>
-                      <Box className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="text-emerald-300 truncate">
-                        {customGlbPreview ? `GLB · ${customGlbPreview.name}` : 'Uploaded CAD (.GLB)'}
-                      </span>
-                      {glbMeshStats?.enforcedStainless && (
-                        <span className="px-1.5 py-0.5 rounded bg-sky-950 border border-sky-600 text-[9px] font-extrabold text-sky-200 shrink-0">
-                          SS-304 PBR
-                        </span>
-                      )}
-                      {customGlbPreview && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomGlbPreview(null);
-                            setGlbMeshStats(null);
-                            setGlbLoadError(null);
-                            if (resolvedDefaultDims) {
-                              setCustomDimsM({
-                                lengthM: resolvedDefaultDims.lengthM,
-                                widthM: resolvedDefaultDims.widthM,
-                                heightM: resolvedDefaultDims.heightM,
-                              });
-                            }
-                          }}
-                          title="Return to catalog equipment model"
-                          className="ml-0.5 p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="text-amber-200 truncate">
-                        Pending 3D Model · Parametric {ARCHETYPE_LABELS[selectedArchetype]}
-                      </span>
-                    </>
-                  )}
+                  <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="text-amber-200 truncate">
+                    Parametric 3D Model · {ARCHETYPE_LABELS[selectedArchetype]}
+                  </span>
                 </div>
-
-                <div className="relative">
-                  <button
-                    type="button"
-                    data-testid="showroom-load-glb-toggle"
-                    aria-expanded={glbMenuOpen}
-                    onClick={() => setGlbMenuOpen((v) => !v)}
-                    title="Dynamically load a .GLB or .GLTF commercial equipment file with enforced SS-304 PBR materials"
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      glbMenuOpen
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 hover:border-sky-500 text-slate-200 hover:text-white'
-                    }`}
-                  >
-                    <Upload className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                    <span>Load .GLB</span>
-                  </button>
-
-                  {glbMenuOpen && (
-                    <div
-                      data-testid="glb-loader-menu"
-                      className="absolute left-0 top-full mt-2 w-80 max-w-[85vw] rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 space-y-2.5 z-30"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-white">
-                          <Box className="w-3.5 h-3.5 text-sky-400" />
-                          <span>Dynamic .GLB Equipment Loader</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setGlbMenuOpen(false)}
-                          className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-                          aria-label="Close GLB loader menu"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <p className="text-[11px] text-slate-400 leading-snug">
-                        Imports binary <strong className="text-slate-200">.GLB / .GLTF</strong> equipment via Three.js{' '}
-                        <code className="text-sky-300">GLTFLoader</code> and enforces high-reflectivity{' '}
-                        <strong className="text-slate-200">AISI-304 SS PBR</strong> textures automatically.
-                      </p>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          data-testid="upload-local-glb-btn"
-                          onClick={() => {
-                            setGlbMenuOpen(false);
-                            glbFileInputRef.current?.click();
-                          }}
-                          className="px-2.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <Upload className="w-3.5 h-3.5 shrink-0" />
-                          <span>Upload .GLB</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="load-sample-glb-btn"
-                          onClick={() => void handleLoadSampleGlb()}
-                          className="px-2.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                          <span>Test Sample .GLB</span>
-                        </button>
-                      </div>
-
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleRemoteGlbUrl(glbUrlInput);
-                        }}
-                        className="pt-2 border-t border-slate-800 space-y-1.5"
-                      >
-                        <label
-                          htmlFor="showroom-glb-url-input"
-                          className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400"
-                        >
-                          <Link2 className="w-3 h-3 text-sky-400" />
-                          <span>Load .GLB from URL</span>
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            id="showroom-glb-url-input"
-                            data-testid="showroom-glb-url-input"
-                            type="text"
-                            value={glbUrlInput}
-                            onChange={(e) => setGlbUrlInput(e.target.value)}
-                            placeholder="https://.../equipment.glb"
-                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
-                          />
-                          <button
-                            type="submit"
-                            data-testid="load-glb-url-submit"
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-bold text-white cursor-pointer shrink-0"
-                          >
-                            Load
-                          </button>
-                        </div>
-                      </form>
-                    </div>
-                  )}
-                </div>
-
-                {modelLoadingPct !== null && (
-                  <div className="px-3 py-1.5 rounded-lg bg-slate-900 border border-sky-700 text-xs font-semibold text-sky-300 flex items-center gap-1.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Loading GLB ({modelLoadingPct}%)</span>
-                  </div>
-                )}
-
-                {glbLoadError && (
-                  <div className="px-2.5 py-1 rounded-lg bg-amber-950 border border-amber-700 text-[11px] font-semibold text-amber-200 flex items-center gap-1.5">
-                    <span>{glbLoadError}</span>
-                    <button
-                      type="button"
-                      onClick={() => setGlbLoadError(null)}
-                      className="text-amber-300 hover:text-white cursor-pointer"
-                      aria-label="Dismiss GLB load notice"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
               </div>
 
               {/* Camera Angle Snap Preset Buttons (Top, Front, 45° Perspective, Side) & Dimension Guides */}
@@ -1872,16 +1364,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
               </div>
             </div>
 
-            {isDraggingGlb && (
-              <div className="absolute inset-4 z-20 rounded-2xl border-2 border-dashed border-sky-400 bg-slate-950/90 flex flex-col items-center justify-center text-center pointer-events-none">
-                <Upload className="w-8 h-8 text-sky-400 mb-2" />
-                <p className="text-sm font-extrabold text-white">Drop .GLB / .GLTF Equipment Model</p>
-                <p className="text-xs text-slate-300 mt-1">
-                  Auto-grounded with Polished SS-304 PBR materials &amp; studio lighting
-                </p>
-              </div>
-            )}
-
             {/* WebGL Canvas OR Graceful 2D Fallback */}
             {webglError ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1906,27 +1388,6 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
                   data-testid="showroom-3d-canvas"
                   className="w-full h-full min-h-[420px] lg:min-h-0"
                 />
-                {modelLoadingPct !== null && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    data-testid="showroom-glb-loading-overlay"
-                    className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/75 pointer-events-none"
-                  >
-                    <div className="bg-slate-900 border border-sky-600 rounded-2xl px-6 py-4 shadow-2xl flex flex-col items-center gap-2.5 min-w-[230px]">
-                      <Loader2 className="w-6 h-6 text-sky-400 animate-spin" />
-                      <div className="text-xs font-extrabold text-white">
-                        Loading 3D Equipment Model ({modelLoadingPct}%)
-                      </div>
-                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-500 transition-all duration-150"
-                          style={{ width: `${Math.min(100, Math.max(8, modelLoadingPct))}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 
@@ -2003,24 +1464,22 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
                   {formatLength(customDimsM.heightM, unit)}
                 </span>
 
-                {loadedModelKind === 'procedural' && (
-                  <div className="flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-sky-400" />
-                    <label htmlFor="exploded-slider" className="text-[11px] font-bold text-slate-300">
-                      Explode
-                    </label>
-                    <input
-                      id="exploded-slider"
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={exploded}
-                      onChange={(e) => setExploded(parseFloat(e.target.value))}
-                      className="w-16 sm:w-20 accent-sky-500"
-                    />
-                  </div>
-                )}
+                <div className="flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-sky-400" />
+                  <label htmlFor="exploded-slider" className="text-[11px] font-bold text-slate-300">
+                    Explode
+                  </label>
+                  <input
+                    id="exploded-slider"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={exploded}
+                    onChange={(e) => setExploded(parseFloat(e.target.value))}
+                    className="w-16 sm:w-20 accent-sky-500"
+                  />
+                </div>
               </div>
             </div>
           </section>
@@ -2102,7 +1561,7 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
                         </span>
                       </span>
                       <span className="text-[9px] text-slate-300">
-                        {loadedModelKind === 'glb' ? 'Verified CAD .GLB' : 'Pending 3D Model (Parametric)'}
+                        Parametric 3D Model
                       </span>
                     </div>
                   )}

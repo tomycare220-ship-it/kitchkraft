@@ -353,6 +353,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [challans, setChallans] = useState<DeliveryChallan[]>([]);
   const [studioConfig, setStudioConfig] = useState<DocumentStudioConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  // Incremented whenever a payment/invoice realtime event arrives so embedded
+  // payment panels re-fetch their ledgers without a manual page reload.
+  const paymentSyncTickRef = useRef(0);
+  const [, forcePaymentSyncRender] = useState(0);
+  const bumpPaymentSyncTick = () => {
+    paymentSyncTickRef.current += 1;
+    forcePaymentSyncRender((n) => n + 1);
+  };
 
   // Global search & notifications
   const [globalSearch, setGlobalSearch] = useState('');
@@ -638,12 +646,38 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     enabled: can('orders.view') || can('orders.manage') || can('payments.verify'),
     onEvent: (event) => {
       if (event.order) {
-        setOrders((prev) => upsertOrderInList(prev, event.order));
+        setOrders((prev) => upsertOrderInList(prev, event.order!));
+      }
+      if (event.invoice) {
+        const inv = event.invoice;
+        setInvoices((prev) => {
+          const idx = prev.findIndex((i) => i.id === inv.id);
+          if (idx === -1) return [inv, ...prev];
+          const next = [...prev];
+          next[idx] = inv;
+          return next;
+        });
+      }
+      // A verified/rejected payment affects invoices, receipts, ledger metrics and
+      // the payment dashboard - refresh those caches so nothing stays stale.
+      if (
+        event.type === 'payment:verified' ||
+        event.type === 'payment:rejected' ||
+        event.type === 'payment:submitted' ||
+        event.type === 'invoice:updated'
+      ) {
+        if (can('invoices.manage')) {
+          api.getInvoices().then(setInvoices).catch(() => {});
+        }
+        api.getFinancialSummary?.().then?.((s: any) => { if (s) setFinancialSummary(s); }).catch(() => {});
+        bumpPaymentSyncTick();
       }
     },
     onReconnect: () => {
       if (can('orders.view') || can('orders.manage') || can('payments.verify')) {
         api.getOrders().then(setOrders).catch(() => {});
+        if (can('invoices.manage')) api.getInvoices().then(setInvoices).catch(() => {});
+        bumpPaymentSyncTick();
       }
     },
   });
@@ -2611,6 +2645,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 onSelectSection={(sec) => navigateModule(sec)}
                 currentUser={currentUser}
                 settings={settings}
+                syncTick={paymentSyncTickRef.current}
                 onGlobalRefresh={async () => {
                   await refreshAllData();
                   const latestSettings = await api.getSettings().catch(() => null);

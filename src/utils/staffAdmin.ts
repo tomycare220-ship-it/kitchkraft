@@ -8,6 +8,10 @@ import {
   MonthlySalaryRecord,
   PayrollPaymentStatus,
   StaffCategory,
+  StaffCustomFieldType,
+  StaffDocument,
+  StaffEmployeeType,
+  StaffGender,
   StaffMember,
   StaffSalaryType,
   StaffSelfPermission,
@@ -52,9 +56,77 @@ export const STAFF_DEPARTMENTS: string[] = [
   'Office Operations',
 ];
 
+export const DEFAULT_STAFF_DEPARTMENTS: string[] = [...STAFF_DEPARTMENTS];
+
+export const DEFAULT_STAFF_DESIGNATIONS: string[] = [
+  'General Manager',
+  'Operations Manager',
+  'Sales Manager',
+  'Production Manager',
+  'Accounts Manager',
+  'HR Executive',
+  'Sales Executive',
+  'Accountant',
+  'Purchase Executive',
+  'Store Keeper',
+  'Quality Inspector',
+  'CAD Designer',
+  'Production Supervisor',
+  'Fabricator / Welder',
+  'Assembly Technician',
+  'Site Installation Engineer',
+  'Electrician',
+  'Helper',
+  'Office Assistant',
+  'Security Guard',
+];
+
 export const STAFF_SALARY_TYPES: StaffSalaryType[] = ['Monthly', 'Daily', 'Hourly'];
 
 export const STAFF_STATUSES: StaffStatus[] = ['Active', 'Inactive', 'On Leave', 'Resigned'];
+
+export const STAFF_GENDERS: StaffGender[] = ['Male', 'Female', 'Other', 'Prefer not to say'];
+
+export const STAFF_EMPLOYEE_TYPES: StaffEmployeeType[] = [
+  'Permanent',
+  'Contract',
+  'Probation',
+  'Intern',
+  'Part-Time',
+  'Consultant',
+];
+
+export const STAFF_DOCUMENT_TYPES: StaffDocument['docType'][] = [
+  'Photograph',
+  'Resume',
+  'ID Proof',
+  'Address Proof',
+  'Appointment Letter',
+  'Offer Letter',
+  'Qualification',
+  'Experience',
+  'Other',
+];
+
+export const STAFF_CUSTOM_FIELD_TYPES: StaffCustomFieldType[] = [
+  'text',
+  'number',
+  'date',
+  'dropdown',
+  'checkbox',
+  'file',
+  'longtext',
+];
+
+export const STAFF_CUSTOM_FIELD_TYPE_LABELS: Record<StaffCustomFieldType, string> = {
+  text: 'Text',
+  number: 'Number',
+  date: 'Date',
+  dropdown: 'Dropdown',
+  checkbox: 'Checkbox',
+  file: 'File Upload',
+  longtext: 'Long Description',
+};
 
 export const WEEKLY_OFF_DAYS: WeeklyOffDay[] = [
   'Sunday',
@@ -613,6 +685,18 @@ export function validateStaffPayload(input: Partial<StaffMember>): { valid: bool
   }
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(input.email).trim())) {
     errors.push('Email Address format is invalid.');
+  }
+  if (input.dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(String(input.dateOfBirth))) {
+    errors.push('Date of Birth format is invalid.');
+  }
+  if (Number(input.allowances || 0) < 0) {
+    errors.push('Allowances cannot be negative.');
+  }
+  if (Number(input.deductions || 0) < 0) {
+    errors.push('Deductions cannot be negative.');
+  }
+  if (Number(input.monthlySalary || 0) < 0) {
+    errors.push('Monthly Salary cannot be negative.');
   }
   return { valid: errors.length === 0, errors };
 }

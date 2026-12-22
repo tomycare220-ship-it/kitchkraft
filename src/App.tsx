@@ -42,6 +42,7 @@ import { initialMachineryProducts } from './data/initialMachineryData';
 import { initialIceCreamProducts } from './data/initialIceCreamData';
 import { initialCustomFabricationProducts } from './data/initialCustomFabricationData';
 import { useGlobal3DTilt } from './hooks/useGlobal3DTilt';
+import { useSmoothScrollPerformance } from './hooks/useSmoothScrollPerformance';
 
 const PageLoader = () => (
   <div className="min-h-[40vh] flex items-center justify-center" aria-label="Loading page">
@@ -107,6 +108,7 @@ function extractVerifyTokenFromLocation(): string | null {
 
 export default function App() {
   useGlobal3DTilt();
+  useSmoothScrollPerformance();
   const [activeView, setActiveView] = useState<string>('home');
   const [viewParams, setViewParams] = useState<any>({});
   const [invoiceVerifyToken, setInvoiceVerifyToken] = useState<string | null>(() =>
@@ -551,14 +553,14 @@ export default function App() {
     if (view === 'ice-cream-machine' || (view === 'catalog' && params?.category === 'ice-cream-machine')) {
       setActiveView('ice-cream-machine');
       setViewParams(params);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
     // Route industrial machinery directly to the dedicated industrial machinery page
     if (view === 'industrial-machinery' || (view === 'catalog' && params?.category === 'industrial-machinery')) {
       setActiveView('industrial-machinery');
       setViewParams(params);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
     // Redirect legacy custom fabrication navigation cleanly into Industrial Machinery
@@ -576,7 +578,7 @@ export default function App() {
           setIsProductModalOpen(true);
         }
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
     setActiveView(view);
@@ -598,7 +600,9 @@ export default function App() {
     } catch {
       // ignore history errors in sandboxed iframes
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // Route change scroll reset: use an instant jump so the new view mounts already at the top,
+    // instead of a smooth scroll that visibly runs behind the freshly mounted page.
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleOpenProductDetails = (p: Product) => {
@@ -1070,7 +1074,7 @@ export default function App() {
     }
     setActiveView('home');
     setViewParams({});
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     if (res?.success && res?.loggedOut) {
       showToast('You have been logged out safely.', 'success');
     } else {
@@ -1369,6 +1373,7 @@ export default function App() {
 
       {/* Main View Router */}
       <main className="flex-1">
+        <div key={activeView} className="kk-view-enter">
         {activeView === 'home' && (
           <HomeView
             categories={categories}
@@ -1600,6 +1605,7 @@ export default function App() {
         {activeView === 'service-areas' && (
           <ServiceAreasView products={products} onNavigate={handleNavigate} />
         )}
+        </div>
       </main>
 
       {/* Public Footer with Discreet Staff Site Login & Admin Login Links */}

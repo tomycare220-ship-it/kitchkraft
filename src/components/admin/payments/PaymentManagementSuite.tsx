@@ -37,6 +37,8 @@ interface PaymentManagementSuiteProps {
   settings: WebsiteSettings;
   onGlobalRefresh?: () => Promise<void>;
   onBanner: (text: string, type?: 'success' | 'error' | 'info') => void;
+  /** Incremented by the parent when a realtime payment event arrives. */
+  syncTick?: number;
 }
 
 export const PaymentManagementSuite: React.FC<PaymentManagementSuiteProps> = ({
@@ -46,6 +48,7 @@ export const PaymentManagementSuite: React.FC<PaymentManagementSuiteProps> = ({
   settings,
   onGlobalRefresh,
   onBanner,
+  syncTick = 0,
 }) => {
   const canConfig = hasEmployeePermission(currentUser, 'payments.config');
   const canVerify = hasEmployeePermission(currentUser, 'payments.verify');
@@ -77,7 +80,7 @@ export const PaymentManagementSuite: React.FC<PaymentManagementSuiteProps> = ({
 
   useEffect(() => {
     loadAll();
-  }, [loadAll, section]);
+  }, [loadAll, section, syncTick]);
 
   const handleRefreshAll = async () => {
     await loadAll();

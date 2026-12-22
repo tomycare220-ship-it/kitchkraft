@@ -2982,6 +2982,74 @@ html.dark .kk-green-page-heading {
   }
 }
 
+/* ==========================================================================
+   11. SMOOTH INTERACTION & SCROLLING POLISH (performance-only, no visual changes)
+   ========================================================================== */
+
+/* Smooth in-page anchor scrolling; respects reduced-motion via the media query below. */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Keep root paint surfaces off the slow path and avoid scroll-anchoring jitter on route changes. */
+html,
+body {
+  background-attachment: initial;
+}
+
+/*
+ * When the user is actively scrolling, skip the continuous CSS animations and
+ * transitions on non-fixed content so the compositor stays free for scrolling.
+ * The idle class is toggled from useSmoothScrollPerformance().
+ */
+html.kk-scrolling *,
+html.kk-scrolling *::before,
+html.kk-scrolling *::after {
+  animation-play-state: paused !important;
+}
+
+html.kk-scrolling .kk-3d-card,
+html.kk-scrolling .kk-3d-tile,
+html.kk-scrolling .kk-3d-card-dark,
+html.kk-scrolling .kk-3d-btn,
+html.kk-scrolling .kk-3d-icon-btn {
+  transition-duration: 0.01ms !important;
+}
+
+/* Native-feeling bounces on macOS/iOS, contain overscroll chaining on Windows/Linux. */
+body {
+  overscroll-behavior-y: none;
+}
+
+/* Respect reduced motion for the new smooth-scroll helper. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Subtle, fast route-change entrance so switching pages feels fluid instead of snapping. */
+@keyframes kkViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kk-view-enter {
+  animation: kkViewEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-view-enter {
+    animation: none !important;
+  }
+}
+
 
 
 

@@ -6,6 +6,7 @@ import { Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Footprints, Laye
 import {
   PlacedEquipmentItem,
   PlannerCustomShape,
+  PlannerDrawing,
   PlannerFinishOption,
   PlannerLayerConfig,
   PlannerSnapSettings,
@@ -41,7 +42,6 @@ import {
   buildCommercialEquipment3D,
   buildDimensionGuides3D,
   disposeObject3D,
-  loadCachedGltfModel,
 } from '../../three/equipmentLibrary3D';
 import {
   createPlannerFloorMaterial,
@@ -49,6 +49,7 @@ import {
   getFloorFinishUiMeta,
   updateFloorMeshMaterial,
 } from '../../three/plannerFloorMaterials';
+import { drawingsToCustomWalls } from '../../utils/plannerDrawing';
 import {
   buildCustomShape3D,
   buildCustomWall3D,
@@ -87,6 +88,8 @@ interface Planner3DViewportProps {
   // Extended CAD Props
   customShapes?: PlannerCustomShape[];
   utilityRoutes?: PlannerUtilityRoute[];
+  /** Drawing Pen wall/partition drawings converted to real 3D wall geometry. */
+  drawings?: PlannerDrawing[];
   layers?: PlannerLayerConfig[];
   utilityStyles?: PlannerUtilityStyleConfig[];
   snapSettings?: PlannerSnapSettings;
@@ -162,6 +165,7 @@ export const Planner3DViewport = forwardRef<Planner3DViewportHandle, Planner3DVi
       onMoveItem,
       customShapes = [],
       utilityRoutes = [],
+      drawings = [],
       layers = DEFAULT_PLANNER_LAYERS,
       utilityStyles = DEFAULT_UTILITY_STYLES,
       snapSettings = DEFAULT_SNAP_SETTINGS,
@@ -758,9 +762,10 @@ export const Planner3DViewport = forwardRef<Planner3DViewportHandle, Planner3DVi
       });
       wallsMapRef.current = walls;
 
-      // Interior custom walls & partitions
+      // Interior custom walls & partitions (plus Drawing Pen walls converted to 3D)
       if (wallsLayer.visible) {
-        (room.customWalls || []).forEach((cw) => {
+        const drawingWalls = drawingsToCustomWalls(drawings || []);
+        [...(room.customWalls || []), ...drawingWalls].forEach((cw) => {
           if (!isEntityVisible(cw, 'walls_structure', layers)) return;
           const cwObj = buildCustomWall3D({
             wall: cw,
@@ -804,7 +809,7 @@ export const Planner3DViewport = forwardRef<Planner3DViewportHandle, Planner3DVi
       });
 
       requestRenderRef.current();
-    }, [room, wallFinish, layers, selectedKeys, issueEntityKeys, effectiveSelectedRefs, webglError]);
+    }, [room, wallFinish, layers, selectedKeys, issueEntityKeys, effectiveSelectedRefs, webglError, drawings]);
 
     // Rebuild 3D Custom Shapes & Utility Routes (Live Sync with 2D!)
     useEffect(() => {
@@ -870,7 +875,6 @@ export const Planner3DViewport = forwardRef<Planner3DViewportHandle, Planner3DVi
       const equipGroup = equipmentGroupRef.current;
       if (!equipGroup || webglError) return;
 
-      let cancelled = false;
       const equipLayer = getLayerConfig(layers, 'kitchen_equipment');
       const dimsLayer = getLayerConfig(layers, 'dimensions_annotations');
 
@@ -929,27 +933,9 @@ export const Planner3DViewport = forwardRef<Planner3DViewportHandle, Planner3DVi
         }
 
         equipGroup.add(wrapper);
-
-        const safeGlb = sanitizeAssetUrl(item.model3dUrl);
-        if (safeGlb) {
-          loadCachedGltfModel(
-            safeGlb,
-            { lengthM: item.lengthM, widthM: item.widthM, heightM: item.heightM },
-            isSoftwareGlRef.current
-          ).then((gltfObj) => {
-            if (cancelled || !gltfObj) return;
-            wrapper.remove(procMesh);
-            disposeObject3D(procMesh);
-            wrapper.add(gltfObj);
-            requestRenderRef.current();
-          });
-        }
       });
 
       requestRenderRef.current();
-      return () => {
-        cancelled = true;
-      };
     }, [items, selectedItemId, selectedKeys, issueEntityKeys, layers, unit, webglError]);
 
     const availableFloorFinishes = floorFinishes && floorFinishes.length > 0 ? floorFinishes : [floorFinish];

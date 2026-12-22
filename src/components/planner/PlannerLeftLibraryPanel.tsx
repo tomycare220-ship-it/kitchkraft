@@ -33,8 +33,38 @@ import {
   ArchitecturalItemSpec,
   UTILITY_POINT_CATALOG,
 } from '../../utils/plannerCad';
+import type { PlannerDrawingStyle, PlannerDrawToolId } from '../../types';
+import { PlannerDrawingPenPanel } from './PlannerDrawingPenPanel';
 
-export type LeftLibraryTab = 'site' | 'utilities' | 'shapes' | 'equipment';
+export type LeftLibraryTab = 'site' | 'utilities' | 'shapes' | 'drawing' | 'equipment';
+
+export interface DrawingPenPanelProps {
+  activeTool: PlannerDrawToolId | null;
+  onSelectTool: (tool: PlannerDrawToolId) => void;
+  style: PlannerDrawingStyle;
+  onChangeStyle: (patch: Partial<PlannerDrawingStyle>) => void;
+  numeric: {
+    length: number | '';
+    width: number | '';
+    radius: number | '';
+    diameter: number | '';
+    angle: number | '';
+    wallThicknessMm: number | '';
+    offsetDistance: number | '';
+    height: number | '';
+    sides: number | '';
+  };
+  onChangeNumeric: (patch: Partial<DrawingPenPanelProps['numeric']>) => void;
+  onApplyNumeric: () => void;
+  selectedDrawing: import('../../types').PlannerDrawing | null;
+  onEditSelected: (patch: Partial<import('../../types').PlannerDrawing>) => void;
+  onDeleteSelected: () => void;
+  onDuplicateSelected: () => void;
+  onToggleLockSelected: () => void;
+  onRotateSelected: () => void;
+  onToggleExtrudeSelected: () => void;
+  drawingCount: number;
+}
 
 interface PlannerLeftLibraryPanelProps {
   activeTab: LeftLibraryTab;
@@ -67,6 +97,8 @@ interface PlannerLeftLibraryPanelProps {
   onPlaceProduct: (product: Product) => void;
   cadSettings: PlannerCadAdminSettings;
   canEdit?: boolean;
+  /** DRAWING PEN panel props (rendered in its own tab). */
+  drawingPen: DrawingPenPanelProps;
 }
 
 const KITCHEN_TYPES: KitchenType[] = [
@@ -105,14 +137,15 @@ export const PlannerLeftLibraryPanel: React.FC<PlannerLeftLibraryPanelProps> = (
   onPlaceProduct,
   cadSettings,
   canEdit = true,
+  drawingPen,
 }) => {
   const roomStep = getUnitStep(unit, true);
   const enabled = cadSettings.enabledToolCategories;
 
   return (
     <aside className="bg-white border border-slate-200 rounded-xl shadow-xs flex flex-col overflow-hidden h-full max-h-[calc(100vh-195px)]">
-      {/* 4 Primary Library Tabs */}
-      <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[10px] font-bold shrink-0">
+      {/* 5 Primary Library Tabs: Site → Utilities → Shapes → DRAWING PEN → Equipment */}
+      <div className="grid grid-cols-5 border-b border-slate-200 bg-slate-50 text-[10px] font-bold shrink-0">
         <button
           type="button"
           data-testid="left-tab-site"
@@ -145,6 +178,17 @@ export const PlannerLeftLibraryPanel: React.FC<PlannerLeftLibraryPanelProps> = (
         >
           <Shapes className="w-3.5 h-3.5" />
           <span>Shapes</span>
+        </button>
+        <button
+          type="button"
+          data-testid="left-tab-drawing"
+          onClick={() => onChangeTab('drawing')}
+          className={`py-2 px-1 flex flex-col items-center gap-0.5 border-b-2 cursor-pointer ${
+            activeTab === 'drawing' ? 'border-blue-600 text-blue-700 bg-white' : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <PenTool className="w-3.5 h-3.5" />
+          <span>Draw</span>
         </button>
         <button
           type="button"
@@ -455,6 +499,29 @@ export const PlannerLeftLibraryPanel: React.FC<PlannerLeftLibraryPanelProps> = (
               <p className="text-xs text-slate-500">Custom shape tools are disabled by Super Admin settings.</p>
             )}
           </>
+        )}
+
+        {/* TAB 3B: PROFESSIONAL CAD DRAWING PEN (between SHAPE TOOLS and EQUIPMENT) */}
+        {activeTab === 'drawing' && (
+          <PlannerDrawingPenPanel
+            activeTool={drawingPen.activeTool}
+            onSelectTool={drawingPen.onSelectTool}
+            style={drawingPen.style}
+            onChangeStyle={drawingPen.onChangeStyle}
+            unit={unit}
+            canEdit={canEdit}
+            numeric={drawingPen.numeric}
+            onChangeNumeric={drawingPen.onChangeNumeric}
+            onApplyNumeric={drawingPen.onApplyNumeric}
+            selectedDrawing={drawingPen.selectedDrawing}
+            onEditSelected={drawingPen.onEditSelected}
+            onDeleteSelected={drawingPen.onDeleteSelected}
+            onDuplicateSelected={drawingPen.onDuplicateSelected}
+            onToggleLockSelected={drawingPen.onToggleLockSelected}
+            onRotateSelected={drawingPen.onRotateSelected}
+            onToggleExtrudeSelected={drawingPen.onToggleExtrudeSelected}
+            drawingCount={drawingPen.drawingCount}
+          />
         )}
 
         {/* TAB 4: KITCHKRAFT COMMERCIAL EQUIPMENT CATALOG */}

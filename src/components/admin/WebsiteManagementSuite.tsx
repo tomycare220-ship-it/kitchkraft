@@ -1703,14 +1703,29 @@ export const WebsiteManagementSuite: React.FC<WebsiteManagementSuiteProps> = ({
                       </div>
                     </div>
                     <div className="md:col-span-3">
-                      <label className="block font-semibold text-slate-700 mb-1">Google Maps Link / Embed URL</label>
-                      <input
-                        type="text"
-                        value={draft.googleMapsLink || ''}
-                        onChange={(e) => setDraft({ ...draft, googleMapsLink: e.target.value })}
-                        placeholder="https://maps.google.com/..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-                      />
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Official Google Map Location (Directions &amp; Listing)
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={draft.googleMapsLink || ''}
+                          readOnly
+                          className="flex-1 px-3 py-2 border border-slate-300 rounded-lg font-mono bg-slate-50 text-slate-700"
+                        />
+                        <a
+                          href="https://www.google.com/maps/dir/?api=1&destination=KitchKraft%20Industries-%20Commercial%20Kitchen%20Equipment%20Manufacturer%2C%20Vijay%20Chowk%2C%20Purbi%2C%20Harprasad%2C%20Hazrat%20Jandaha%2C%20Bihar%20844505&destination_place_id=ChIJg8iFzgR57jkRLpJfBL-tl8w"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#1e3a8a] hover:bg-blue-800 text-white font-bold whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Test Directions</span>
+                        </a>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Google Business listing: Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505. Map embed aur "Get Directions" button Contact page par isi listing se jude hain.
+                      </p>
                     </div>
                   </div>
 

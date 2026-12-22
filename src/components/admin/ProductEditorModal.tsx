@@ -4,12 +4,14 @@ import {
   Box,
   CheckCircle2,
   FileUp,
+  History,
   Image as ImageIcon,
   Layers,
   Loader2,
   Lock,
   Package,
   Plus,
+  RefreshCw,
   Ruler,
   Save,
   Star,
@@ -26,6 +28,7 @@ import {
   PlannerUnit,
   Product,
   ProductStatusValue,
+  StockMovementRecord,
   UserSession,
 } from '../../types';
 import { api } from '../../utils/api';
@@ -40,6 +43,7 @@ import {
   unitToMetres,
 } from '../../utils/plannerMath';
 import {
+  computeAvailableStock,
   isVerified3DModelUrl,
   resolveProductStatus,
   statusToVisibility,
@@ -55,6 +59,8 @@ interface ProductEditorModalProps {
   currentUser: UserSession;
   onClose: () => void;
   onSaved: (savedProduct: Product) => Promise<void> | void;
+  /** Called after a live stock update (editor stays open). Refreshes the parent product list. */
+  onStockUpdated?: (updatedProduct: Product) => Promise<void> | void;
 }
 
 interface CustomSpecRow {
@@ -320,6 +326,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
   currentUser,
   onClose,
   onSaved,
+  onStockUpdated,
 }) => {
   const isEdit = Boolean(product?.id);
   const [form, setForm] = useState<ProductFormState>(() => buildInitialState(product, categories));
@@ -336,20 +343,191 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const submitLockRef = useRef(false);
 
+  // --- Live stock (editable in Edit mode for Super Admin / inventory staff) ---
+  const [liveProduct, setLiveProduct] = useState<Product | null>(product);
+  const [stockBaseline, setStockBaseline] = useState<number>(Number(product?.stockQuantity ?? 0));
+  const [stockDraft, setStockDraft] = useState<string>(String(product?.stockQuantity ?? 0));
+  const [stockReason, setStockReason] = useState<string>('');
+  const [stockRef, setStockRef] = useState<string>('');
+  const [savingStock, setSavingStock] = useState(false);
+  const [stockFeedback, setStockFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [stockHistory, setStockHistory] = useState<StockMovementRecord[]>([]);
+  const [loadingStockHistory, setLoadingStockHistory] = useState(false);
+
   const canEditPricing = hasEmployeePermission(currentUser, 'products.pricing');
   const canEditPurchasePrice = hasEmployeePermission(currentUser, 'products.purchase_price');
   const canEditGstHsn = hasEmployeePermission(currentUser, 'products.gst_hsn');
   const canEdit3D = hasEmployeePermission(currentUser, 'showroom3d.manage');
+  const canEditStock = hasEmployeePermission(currentUser, 'inventory.manage');
+  const canOverrideStock = hasEmployeePermission(currentUser, 'inventory.adjust');
 
+  // Only fully reset the form when a DIFFERENT product is opened (or the modal opens fresh).
+  // The parent may re-render with a refreshed copy of the SAME product (e.g. after a live
+  // stock update), which must NOT wipe the user's in-progress edits.
+  const lastLoadedKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      lastLoadedKeyRef.current = '';
+      return;
+    }
+    const key = `${product?.id || 'new'}|${product?.updatedAt || ''}`;
+    const sameProduct = lastLoadedKeyRef.current.split('|')[0] === (product?.id || 'new');
+    if (sameProduct && lastLoadedKeyRef.current !== '' && lastLoadedKeyRef.current !== key) {
+      // Same product refreshed in place: only sync stock fields, keep the rest of the form as-is.
+      lastLoadedKeyRef.current = key;
+      setLiveProduct(product || null);
+      const qty = Number(product?.stockQuantity ?? 0);
+      setStockBaseline(qty);
+      setStockDraft((prev) => (prev.trim() !== '' && Number(prev) !== qty && prev !== String(qty) ? prev : String(qty)));
+      return;
+    }
+    if (sameProduct && lastLoadedKeyRef.current === key) return;
+    lastLoadedKeyRef.current = key;
     const next = buildInitialState(product, categories);
     setForm(next);
     setInitialSnapshot(JSON.stringify(next));
     setError(null);
     setSaving(false);
     submitLockRef.current = false;
+    const startStock = Number(product?.stockQuantity ?? 0);
+    setLiveProduct(product || null);
+    setStockBaseline(startStock);
+    setStockDraft(String(startStock));
+    setStockReason('');
+    setStockRef('');
+    setStockFeedback(null);
   }, [isOpen, product, categories]);
+
+  // Load recent stock ledger entries for the product being edited (live movement history).
+  useEffect(() => {
+    if (!isOpen || !product?.id || !canEditStock) {
+      setStockHistory([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingStockHistory(true);
+    api
+      .getStockMovements()
+      .then((all) => {
+        if (cancelled) return;
+        const rows = (Array.isArray(all) ? all : [])
+          .filter((m) => m.productId === product.id)
+          .slice(0, 5);
+        setStockHistory(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setStockHistory([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStockHistory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, product?.id, canEditStock]);
+
+  const liveCurrentStock = Math.max(0, Number(liveProduct?.stockQuantity ?? product?.stockQuantity ?? 0) || 0);
+  const liveReservedStock = Math.max(0, Number(liveProduct?.reservedStock ?? product?.reservedStock ?? 0) || 0);
+  const liveAvailableStock = computeAvailableStock(
+    { stockQuantity: liveCurrentStock, reservedStock: liveReservedStock },
+    liveReservedStock
+  );
+  const parsedStockDraft = stockDraft.trim() === '' ? NaN : Number(stockDraft);
+  const stockDraftValid = Number.isFinite(parsedStockDraft) && parsedStockDraft >= 0 && Math.floor(parsedStockDraft) === parsedStockDraft;
+  const stockDirty = stockDraftValid && parsedStockDraft !== stockBaseline;
+  // Live preview: as you type a new quantity, Current / Available immediately preview the change
+  // (Reserved stays unchanged; Available = preview current − reserved).
+  const previewCurrentStock = stockDraftValid ? parsedStockDraft : liveCurrentStock;
+  const previewAvailableStock = Math.max(0, previewCurrentStock - liveReservedStock);
+
+  const refreshLiveStock = useCallback(async (): Promise<Product | null> => {
+    if (!product?.id) return null;
+    try {
+      const all = await api.getProducts();
+      const fresh = (all || []).find((p) => p.id === product.id) || null;
+      if (fresh) {
+        setLiveProduct(fresh);
+        const qty = Number(fresh.stockQuantity ?? 0);
+        setStockBaseline(qty);
+        // Don't clobber a value the user is currently typing.
+        setStockDraft((prev) => (prev.trim() !== '' && Number(prev) !== qty && !Number.isNaN(Number(prev)) && prev !== String(qty) ? prev : String(qty)));
+      }
+      return fresh;
+    } catch {
+      return null;
+    }
+  }, [product?.id]);
+
+  // If external stock movements happen while the editor is open, pick them up automatically.
+  useEffect(() => {
+    if (!isOpen || !product?.id) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshLiveStock();
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshLiveStock();
+    }, 15000);
+    return () => {
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [isOpen, product?.id, refreshLiveStock]);
+
+  const handleApplyLiveStock = async () => {
+    if (!product?.id) return;
+    setStockFeedback(null);
+    if (!stockDraftValid) {
+      setStockFeedback({ type: 'error', text: 'Enter a whole number (0 or more) for stock.' });
+      return;
+    }
+    if (!stockDirty) {
+      setStockFeedback({ type: 'error', text: 'Stock value is unchanged.' });
+      return;
+    }
+    const qty = parsedStockDraft;
+    if (canOverrideStock && (qty === 0 || Math.abs(qty - stockBaseline) > 1000) && stockReason.trim().length < 3) {
+      setStockFeedback({
+        type: 'error',
+        text: 'Please enter a reason (min 3 characters) for large or zero stock adjustments.',
+      });
+      return;
+    }
+    setSavingStock(true);
+    try {
+      const res = await api.recordStockAdjustment({
+        productId: product.id,
+        movementType: 'Manual Adjustment',
+        quantity: qty - stockBaseline,
+        reason: stockReason.trim() || 'Stock updated from Product Editor (live update)',
+        referenceNumber: stockRef.trim() || undefined,
+      });
+      const updatedProduct = res.product;
+      const nextQty = Number(updatedProduct.stockQuantity ?? qty);
+      setLiveProduct(updatedProduct);
+      setStockBaseline(nextQty);
+      setStockDraft(String(nextQty));
+      setStockReason('');
+      setStockRef('');
+      setStockFeedback({
+        type: 'success',
+        text: `Stock updated live: ${stockBaseline} → ${nextQty}. Movement recorded in the stock ledger.`,
+      });
+      setStockHistory((prev) => [res.movement, ...prev].slice(0, 5));
+      await refreshLiveStock();
+      // Keep the editor open — only refresh the parent product list so the table shows the new stock.
+      await onStockUpdated?.(updatedProduct);
+    } catch (err: any) {
+      setStockFeedback({
+        type: 'error',
+        text: err?.message || 'Could not update stock. Please try again.',
+      });
+    } finally {
+      setSavingStock(false);
+    }
+  };
 
   const isDirty = useMemo(() => {
     if (!isOpen) return false;
@@ -1606,9 +1784,9 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
                   <Layers className="w-4 h-4 text-[#0F294D]" />
                   <h3 className="text-sm font-bold text-slate-950">E. Inventory Details</h3>
                 </div>
-                {isEdit && (
+                {isEdit && !canEditStock && (
                   <span className="text-[11px] font-medium text-slate-600">
-                    Current stock is protected during catalog edits — record movements in Inventory / Stock Management.
+                    Stock editing requires Inventory Management permission. Record movements in Inventory / Stock Management.
                   </span>
                 )}
               </div>
@@ -1626,6 +1804,175 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
                       onChange={(e) => setForm((f) => ({ ...f, openingStock: e.target.value }))}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums"
                     />
+                  </div>
+                ) : canEditStock ? (
+                  <div className="sm:col-span-2 md:col-span-3">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Current / Available Stock <span className="font-normal text-emerald-700">(Live — Editable)</span>
+                    </label>
+                    <div className="border border-slate-200 rounded-lg bg-slate-50 p-3 space-y-3">
+                      {/* Live readout */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Current Stock</div>
+                          <div className="text-lg font-bold text-slate-900 font-mono tabular-nums" data-testid="live-current-stock">
+                            {previewCurrentStock}
+                          </div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Available Stock</div>
+                          <div className="text-lg font-bold text-[#07834B] font-mono tabular-nums" data-testid="live-available-stock">
+                            {previewAvailableStock}
+                          </div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Reserved (Orders)</div>
+                          <div className="text-lg font-bold text-amber-700 font-mono tabular-nums" data-testid="live-reserved-stock">
+                            {liveReservedStock}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Editable stock control */}
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div className="flex-1 min-w-[150px]">
+                          <label className="block font-semibold text-slate-700 mb-1" htmlFor="live-stock-input">
+                            Set Stock Quantity ({liveProduct?.unit || form.unit || 'Nos'})
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStockDraft((v) => String(Math.max(0, (Number.isFinite(Number(v)) ? Number(v) : 0) - 1)))
+                              }
+                              className="px-2.5 py-2 border border-slate-300 rounded-md bg-white text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                              title="Decrease by 1"
+                            >
+                              −
+                            </button>
+                            <input
+                              id="live-stock-input"
+                              type="number"
+                              min={0}
+                              step={1}
+                              data-testid="live-stock-input"
+                              value={stockDraft}
+                              onChange={(e) => {
+                                setStockDraft(e.target.value);
+                                setStockFeedback(null);
+                              }}
+                              className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono tabular-nums text-sm text-center"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStockDraft((v) => String((Number.isFinite(Number(v)) ? Number(v) : 0) + 1))
+                              }
+                              className="px-2.5 py-2 border border-slate-300 rounded-md bg-white text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                              title="Increase by 1"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex-1 min-w-[150px]">
+                          <label className="block font-semibold text-slate-700 mb-1" htmlFor="live-stock-reason">
+                            Reason {canOverrideStock ? '(required for large/zero changes)' : '(optional)'}
+                          </label>
+                          <input
+                            id="live-stock-reason"
+                            type="text"
+                            value={stockReason}
+                            onChange={(e) => setStockReason(e.target.value)}
+                            placeholder="e.g. Physical stock count, purchase receipt"
+                            className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="live-stock-update-btn"
+                          disabled={savingStock || !stockDirty}
+                          onClick={handleApplyLiveStock}
+                          title={stockDirty ? 'Update stock now' : 'Change stock quantity to enable'}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0F294D] hover:opacity-95 text-white font-semibold rounded-md disabled:opacity-40 cursor-pointer"
+                        >
+                          {savingStock ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : stockDirty ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          <span>{savingStock ? 'Updating...' : 'Update Stock'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void refreshLiveStock();
+                            setStockFeedback(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2.5 border border-slate-300 bg-white text-slate-700 font-semibold rounded-md hover:bg-slate-100 cursor-pointer"
+                          title="Refresh live stock"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Refresh</span>
+                        </button>
+                      </div>
+
+                      {stockDirty && (
+                        <div className="text-[11px] text-slate-600">
+                          Pending change:{' '}
+                          <span className="font-mono font-semibold text-slate-900">{stockBaseline}</span> →{' '}
+                          <span className="font-mono font-semibold text-[#0F294D]">{parsedStockDraft}</span>{' '}
+                          ({parsedStockDraft >= stockBaseline ? '+' : ''}
+                          {parsedStockDraft - stockBaseline})
+                        </div>
+                      )}
+
+                      {stockFeedback && (
+                        <div
+                          className={`flex items-start gap-2 p-2 rounded-md border text-[11px] font-medium ${
+                            stockFeedback.type === 'success'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-red-50 border-red-200 text-red-700'
+                          }`}
+                        >
+                          {stockFeedback.type === 'success' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          )}
+                          <span>{stockFeedback.text}</span>
+                        </div>
+                      )}
+
+                      {/* Recent stock ledger entries */}
+                      <div className="border-t border-slate-200 pt-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 mb-1">
+                          <History className="w-3.5 h-3.5" />
+                          <span>Recent Stock Movements</span>
+                        </div>
+                        {loadingStockHistory ? (
+                          <div className="text-[11px] text-slate-500">Loading stock ledger...</div>
+                        ) : stockHistory.length === 0 ? (
+                          <div className="text-[11px] text-slate-500">No stock movements recorded yet.</div>
+                        ) : (
+                          <div className="space-y-1">
+                            {stockHistory.map((m) => (
+                              <div key={m.id} className="flex items-center justify-between gap-2 text-[11px] text-slate-700">
+                                <span className="truncate">
+                                  <span className="font-semibold text-[#0F294D]">{m.movementType}</span> · {m.reason}
+                                </span>
+                                <span className="font-mono tabular-nums whitespace-nowrap">
+                                  {m.previousStock} → {m.newStock} ({m.quantityChange >= 0 ? '+' : ''}
+                                  {m.quantityChange})
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div>

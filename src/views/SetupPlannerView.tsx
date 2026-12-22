@@ -48,6 +48,7 @@ import {
   inferPlannerCategory,
   resolveEquipmentDimensionsM,
   roundTo,
+  unitToMetres,
 } from '../utils/plannerMath';
 import {
   AlignmentAction,
@@ -89,6 +90,15 @@ import { PlannerRightPropertiesPanel, RightInspectorTab } from '../components/pl
 import { PlannerBottomDrawer } from '../components/planner/PlannerBottomDrawer';
 import { PlannerQuoteModal } from '../components/planner/PlannerQuoteModal';
 import { CORE_FLOOR_FINISHES, ensureCoreFloorFinishes } from '../three/plannerFloorMaterials';
+import {
+  buildCirclePoints,
+  buildEllipsePoints,
+  buildRectanglePoints,
+  DEFAULT_DRAWING_STYLE,
+  distanceBetween,
+  getDefaultStyleForTool,
+} from '../utils/plannerDrawing';
+import type { PlannerDrawing, PlannerDrawingStyle, PlannerDrawToolId } from '../types';
 
 interface SetupPlannerViewProps {
   products: Product[];
@@ -182,11 +192,13 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
       items: initialDesign?.items || [],
       customShapes: initialDesign?.customShapes || [],
       utilityRoutes: initialDesign?.utilityRoutes || [],
+      drawings: initialDesign?.drawings || [],
       layers: normalizePlannerLayers(initialDesign?.layers),
     })
   );
 
   const { room, items, customShapes, utilityRoutes, layers } = history.present;
+  const drawings = history.present.drawings || [];
 
   // Selection, Clipboard, Active CAD Tool, Snap
   const [selectedRefs, setSelectedRefs] = useState<CadEntityRef[]>([]);
@@ -197,6 +209,32 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
   const [snapSettings, setSnapSettings] = useState<PlannerSnapSettings>(
     initialDesign?.snapSettings || DEFAULT_SNAP_SETTINGS
   );
+
+  // Professional CAD Drawing Pen state
+  const [activeDrawTool, setActiveDrawTool] = useState<PlannerDrawToolId | null>(null);
+  const [drawingStyle, setDrawingStyle] = useState<PlannerDrawingStyle>(DEFAULT_DRAWING_STYLE);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [drawingNumeric, setDrawingNumeric] = useState<{
+    length: number | '';
+    width: number | '';
+    radius: number | '';
+    diameter: number | '';
+    angle: number | '';
+    wallThicknessMm: number | '';
+    offsetDistance: number | '';
+    height: number | '';
+    sides: number | '';
+  }>({
+    length: '',
+    width: '',
+    radius: '',
+    diameter: '',
+    angle: '',
+    wallThicknessMm: 120,
+    offsetDistance: '',
+    height: '',
+    sides: 6,
+  });
 
   // Materials & Visual Controls
   const [materials, setMaterials] = useState<PlannerMaterialsConfig>(DEFAULT_MATERIALS);
@@ -280,6 +318,181 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
     setHasUnsavedChanges(true);
   }, []);
 
+  // ==========================================
+  // DRAWING PEN HANDLERS
+  // ==========================================
+  const selectedDrawing = useMemo(
+    () => drawings.find((d) => d.id === selectedDrawingId) || null,
+    [drawings, selectedDrawingId]
+  );
+
+  const handleSelectDrawTool = useCallback(
+    (tool: PlannerDrawToolId) => {
+      if (!canEdit) return;
+      setActiveDrawTool((prev) => (prev === tool ? null : tool));
+      setActiveTool('select');
+      setDrawingStyle(getDefaultStyleForTool(tool));
+      setSelectedRefs([]);
+      setSelectedDrawingId(null);
+    },
+    [canEdit]
+  );
+
+  const handleAddDrawing = useCallback(
+    (drawing: PlannerDrawing) => {
+      if (!canEdit) return;
+      commitSnapshot((prev) => ({
+        ...prev,
+        drawings: [...(prev.drawings || []), drawing],
+      }));
+      setSelectedDrawingId(drawing.id);
+    },
+    [canEdit, commitSnapshot]
+  );
+
+  const handleUpdateDrawing = useCallback(
+    (drawingId: string, patch: Partial<PlannerDrawing>) => {
+      if (!canEdit) return;
+      commitSnapshot((prev) => ({
+        ...prev,
+        drawings: (prev.drawings || []).map((d) => (d.id === drawingId ? { ...d, ...patch } : d)),
+      }));
+    },
+    [canEdit, commitSnapshot]
+  );
+
+  const handleDeleteDrawing = useCallback(
+    (drawingId: string) => {
+      if (!canEdit) return;
+      commitSnapshot((prev) => ({
+        ...prev,
+        drawings: (prev.drawings || []).filter((d) => d.id !== drawingId),
+      }));
+      if (selectedDrawingId === drawingId) setSelectedDrawingId(null);
+    },
+    [canEdit, commitSnapshot, selectedDrawingId]
+  );
+
+  const handleDuplicateDrawing = useCallback(() => {
+    if (!canEdit || !selectedDrawing) return;
+    const offset = 0.3;
+    const copy: PlannerDrawing = {
+      ...JSON.parse(JSON.stringify(selectedDrawing)),
+      id: `drw-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      points: selectedDrawing.points.map((p) => ({ xM: p.xM + offset, zM: p.zM + offset })),
+      centerXM: selectedDrawing.centerXM !== undefined ? selectedDrawing.centerXM + offset : undefined,
+      centerZM: selectedDrawing.centerZM !== undefined ? selectedDrawing.centerZM + offset : undefined,
+      locked: false,
+    };
+    commitSnapshot((prev) => ({ ...prev, drawings: [...(prev.drawings || []), copy] }));
+    setSelectedDrawingId(copy.id);
+  }, [canEdit, selectedDrawing, commitSnapshot]);
+
+  const handleToggleLockDrawing = useCallback(() => {
+    if (!selectedDrawing) return;
+    handleUpdateDrawing(selectedDrawing.id, { locked: !selectedDrawing.locked });
+  }, [selectedDrawing, handleUpdateDrawing]);
+
+  const handleRotateDrawing = useCallback(() => {
+    if (!selectedDrawing) return;
+    const cx = selectedDrawing.centerXM ?? selectedDrawing.points.reduce((s, p) => s + p.xM, 0) / Math.max(1, selectedDrawing.points.length);
+    const cz = selectedDrawing.centerZM ?? selectedDrawing.points.reduce((s, p) => s + p.zM, 0) / Math.max(1, selectedDrawing.points.length);
+    const rad = (15 * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rotatePt = (p: { xM: number; zM: number }) => {
+      const dx = p.xM - cx;
+      const dz = p.zM - cz;
+      return { xM: Math.round((cx + dx * cos - dz * sin) * 10000) / 10000, zM: Math.round((cz + dx * sin + dz * cos) * 10000) / 10000 };
+    };
+    handleUpdateDrawing(selectedDrawing.id, {
+      points: selectedDrawing.points.map(rotatePt),
+      rotationDeg: (selectedDrawing.rotationDeg || 0) + 15,
+      startAngleDeg: selectedDrawing.startAngleDeg !== undefined ? selectedDrawing.startAngleDeg + 15 : undefined,
+      endAngleDeg: selectedDrawing.endAngleDeg !== undefined ? selectedDrawing.endAngleDeg + 15 : undefined,
+    });
+  }, [selectedDrawing, handleUpdateDrawing]);
+
+  const handleToggleExtrudeDrawing = useCallback(() => {
+    if (!selectedDrawing) return;
+    handleUpdateDrawing(selectedDrawing.id, { extruded3D: !selectedDrawing.extruded3D });
+  }, [selectedDrawing, handleUpdateDrawing]);
+
+  // Apply numeric exact-dimension inputs to selected drawing or future tool use
+  const handleApplyNumeric = useCallback(() => {
+    if (!canEdit) return;
+    if (!selectedDrawing || !activeDrawTool) {
+      onNotify('Select a drawing to edit, or enter dimensions before drawing.', 'info');
+      return;
+    }
+    const n = drawingNumeric;
+    const patch: Partial<PlannerDrawing> = {};
+    if (selectedDrawing.kind === 'circle' && (n.radius !== '' || n.diameter !== '')) {
+      const r = n.diameter !== '' ? unitToMetres(Number(n.diameter), unit) / 2 : unitToMetres(Number(n.radius), unit);
+      if (r > 0) {
+        patch.radiusM = r;
+        patch.points = buildCirclePoints({ xM: selectedDrawing.centerXM ?? 0, zM: selectedDrawing.centerZM ?? 0 }, r);
+      }
+    } else if (selectedDrawing.kind === 'ellipse' && (n.length !== '' || n.width !== '')) {
+      const rx = n.length !== '' ? unitToMetres(Number(n.length), unit) / 2 : (selectedDrawing.radiusXM ?? 0.5);
+      const rz = n.width !== '' ? unitToMetres(Number(n.width), unit) / 2 : (selectedDrawing.radiusZM ?? 0.5);
+      patch.radiusXM = rx;
+      patch.radiusZM = rz;
+      patch.points = buildEllipsePoints({ xM: selectedDrawing.centerXM ?? 0, zM: selectedDrawing.centerZM ?? 0 }, rx, rz);
+    } else if ((selectedDrawing.kind === 'rectangle' || selectedDrawing.kind === 'polygon') && (n.length !== '' || n.width !== '')) {
+      const b = selectedDrawing.points.reduce(
+        (acc, p) => ({ minX: Math.min(acc.minX, p.xM), maxX: Math.max(acc.maxX, p.xM), minZ: Math.min(acc.minZ, p.zM), maxZ: Math.max(acc.maxZ, p.zM) }),
+        { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity }
+      );
+      const w = n.length !== '' ? unitToMetres(Number(n.length), unit) : Math.max(0.05, b.maxX - b.minX);
+      const h = n.width !== '' ? unitToMetres(Number(n.width), unit) : Math.max(0.05, b.maxZ - b.minZ);
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      patch.points = buildRectanglePoints({ xM: cx - w / 2, zM: cz - h / 2 }, { xM: cx + w / 2, zM: cz + h / 2 });
+    } else if (selectedDrawing.kind === 'line' || selectedDrawing.kind === 'dimension' || selectedDrawing.kind === 'centerline' || selectedDrawing.kind === 'guideline' || selectedDrawing.kind === 'wall') {
+      if (selectedDrawing.points.length >= 2) {
+        const a = selectedDrawing.points[0];
+        const b = selectedDrawing.points[selectedDrawing.points.length - 1];
+        const len = n.length !== '' ? unitToMetres(Number(n.length), unit) : distanceBetween(a, b);
+        const angDeg = n.angle !== '' ? Number(n.angle) : (Math.atan2(b.zM - a.zM, b.xM - a.xM) * 180) / Math.PI;
+        const rad = (angDeg * Math.PI) / 180;
+        patch.points = [a, { xM: Math.round((a.xM + Math.cos(rad) * len) * 10000) / 10000, zM: Math.round((a.zM + Math.sin(rad) * len) * 10000) / 10000 }];
+      }
+      if (n.height !== '') patch.heightM = unitToMetres(Number(n.height), unit);
+    }
+    if (selectedDrawing.kind === 'wall') {
+      if (n.wallThicknessMm !== '') patch.thicknessM = Number(n.wallThicknessMm) / 1000;
+      if (n.height !== '') patch.heightM = unitToMetres(Number(n.height), unit);
+    }
+    if (Object.keys(patch).length === 0) {
+      onNotify('No matching numeric field for the selected drawing.', 'info');
+      return;
+    }
+    handleUpdateDrawing(selectedDrawing.id, patch);
+    onNotify('Applied exact numeric dimensions.', 'success');
+  }, [canEdit, selectedDrawing, activeDrawTool, drawingNumeric, unit, handleUpdateDrawing, onNotify]);
+
+  // Global keyboard shortcuts for Drawing Pen: Ctrl+Z/Y, Delete
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault();
+        if (ev.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+        ev.preventDefault();
+        handleRedo();
+      } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedDrawingId && !activeDrawTool) {
+        ev.preventDefault();
+        handleDeleteDrawing(selectedDrawingId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, handleDeleteDrawing, selectedDrawingId, activeDrawTool]);
+
   // Load Materials & Super Admin CAD Settings on mount
   useEffect(() => {
     api
@@ -346,6 +559,7 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
         items: initialDesign.items || [],
         customShapes: initialDesign.customShapes || [],
         utilityRoutes: initialDesign.utilityRoutes || [],
+        drawings: initialDesign.drawings || [],
         layers: normalizePlannerLayers(initialDesign.layers),
       })
     );
@@ -1099,6 +1313,7 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
           items,
           customShapes,
           utilityRoutes,
+          drawings,
           layers,
           snapSettings,
           wallFinishId,
@@ -1133,6 +1348,7 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
       items,
       customShapes,
       utilityRoutes,
+      drawings,
       layers,
       snapSettings,
       wallFinishId,
@@ -1296,6 +1512,8 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
         activeTool={activeTool}
         onSelectTool={(t) => {
           setActiveTool(t);
+          // Switching to any standard tool exits the Drawing Pen mode.
+          setActiveDrawTool(null);
           if (t === 'draw_shape') setLeftTab('shapes');
           if (t === 'draw_route') setLeftTab('utilities');
         }}
@@ -1383,6 +1601,27 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
             onPlaceProduct={(prod) => handlePlaceProduct(prod)}
             cadSettings={cadSettings}
             canEdit={canEdit}
+            drawingPen={{
+              activeTool: activeDrawTool,
+              onSelectTool: handleSelectDrawTool,
+              style: drawingStyle,
+              onChangeStyle: (patch) => setDrawingStyle((s) => ({ ...s, ...patch })),
+              numeric: drawingNumeric,
+              onChangeNumeric: (patch) => setDrawingNumeric((n) => ({ ...n, ...patch })),
+              onApplyNumeric: handleApplyNumeric,
+              selectedDrawing,
+              onEditSelected: (patch) => {
+                if (selectedDrawing) handleUpdateDrawing(selectedDrawing.id, patch);
+              },
+              onDeleteSelected: () => {
+                if (selectedDrawing) handleDeleteDrawing(selectedDrawing.id);
+              },
+              onDuplicateSelected: handleDuplicateDrawing,
+              onToggleLockSelected: handleToggleLockDrawing,
+              onRotateSelected: handleRotateDrawing,
+              onToggleExtrudeSelected: handleToggleExtrudeDrawing,
+              drawingCount: drawings.length,
+            }}
           />
         </div>
 
@@ -1416,12 +1655,19 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
                     }}
                     customShapes={customShapes}
                     utilityRoutes={utilityRoutes}
+                    drawings={drawings}
                     layers={layers}
                     utilityStyles={cadSettings.utilityStyles}
                     snapSettings={snapSettings}
                     activeTool={activeTool}
                     activeShapeKind={activeShapeKind}
                     activeRouteType={activeRouteType}
+                    activeDrawTool={activeDrawTool}
+                    drawingStyle={drawingStyle}
+                    onSelectDrawing={(id) => setSelectedDrawingId(id)}
+                    onAddDrawing={handleAddDrawing}
+                    onUpdateDrawing={handleUpdateDrawing}
+                    onDeleteDrawing={handleDeleteDrawing}
                     selectedRefs={selectedRefs}
                     cadIssues={cadValidation.issues}
                     onSelectRefs={(refs) => {
@@ -1582,6 +1828,7 @@ export const SetupPlannerView: React.FC<SetupPlannerViewProps> = ({
                     onMoveItem={(id, xM, zM) => handleMoveEntities2D({ deltas: [{ ref: { kind: 'equipment', id }, xM, zM }] })}
                     customShapes={customShapes}
                     utilityRoutes={utilityRoutes}
+                    drawings={drawings}
                     layers={layers}
                     utilityStyles={cadSettings.utilityStyles}
                     snapSettings={snapSettings}

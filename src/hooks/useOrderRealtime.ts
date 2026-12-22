@@ -90,8 +90,11 @@ export function useOrderRealtime({ enabled, onEvent, onReconnect }: UseOrderReal
           if (
             data &&
             typeof data.type === 'string' &&
-            data.type.startsWith('order:') &&
-            data.order
+            (data.type.startsWith('order:') ||
+              data.type.startsWith('payment:') ||
+              data.type.startsWith('invoice:') ||
+              data.type.startsWith('delivery:')) &&
+            (data.order || data.invoice)
           ) {
             setLastEventAt(data.timestamp || new Date().toISOString());
             onEventRef.current(data as OrderRealtimeEvent);

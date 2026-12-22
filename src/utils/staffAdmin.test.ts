@@ -351,7 +351,32 @@ describe('Staff Register, Attendance, Payroll & Site Login pure logic', () => {
       '2026-04-12',
     ]);
 
-    const csv = buildCsvContent(['Name', 'Formula'], [['Ravi', '=CMD|"/C calc"!A0']]);
+    const csv = buildCsvContent(['Name', 'Formula'], [['Ravi', '=CMD|\"/C calc\"!A0']]);
     assert.ok(csv.includes('"\'=CMD|""/C calc""!A0"'));
+  });
+
+  it('accepts extended Staff Master fields and rejects invalid DOB / negative allowances', () => {
+    const good = validateStaffPayload(
+      makeStaff({
+        dateOfBirth: '1995-06-15',
+        gender: 'Male',
+        permanentAddress: 'Patna, Bihar',
+        emergencyContactName: 'Ramesh Sharma',
+        emergencyContactMobile: '9123456780',
+        idDocumentType: 'Aadhaar Card',
+        idDocumentNumber: '1234 5678 9012',
+        employeeType: 'Permanent',
+        shift: 'Day Shift',
+        workingHours: '9:00 AM - 6:00 PM',
+        allowances: 2500,
+        deductions: 500,
+        overtimeRules: '9 OT hours = 1 OT Day',
+        customFieldValues: [{ fieldId: 'scf-1', value: 'O+' }],
+      })
+    );
+    assert.equal(good.valid, true);
+    assert.equal(validateStaffPayload(makeStaff({ dateOfBirth: '15-06-1995' })).valid, false);
+    assert.equal(validateStaffPayload(makeStaff({ allowances: -1 })).valid, false);
+    assert.equal(validateStaffPayload(makeStaff({ deductions: -50 })).valid, false);
   });
 });

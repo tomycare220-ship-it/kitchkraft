@@ -84,6 +84,12 @@ import {
   StaffMemberRecord,
   StaffStatus,
   StaffWorkLocation,
+  StaffTrashRecord,
+  StaffCustomFieldDefinition,
+  StaffCustomFieldType,
+  StaffCustomFieldValue,
+  DepartmentMasterItem,
+  DesignationMasterItem,
   DailyAttendanceRecord,
   MonthlyAttendanceSummaryRow,
   AttendanceStatus,
@@ -276,6 +282,7 @@ import {
   RecordLinkSummary,
 } from '../utils/recordManagement.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
+import { orderRealtimeHub } from './orderRealtime.ts';
 import { sendOrderStatusEmail } from './emailService.ts';
 import { UserProfileService } from './userProfileService.ts';
 import {
@@ -346,6 +353,8 @@ import {
 } from '../utils/testimonials.ts';
 import {
   DEFAULT_ADMINISTRATION_SETTINGS,
+  DEFAULT_STAFF_DEPARTMENTS,
+  DEFAULT_STAFF_DESIGNATIONS,
   applyWorkLocationChangePolicy,
   calculateMonthlySalary,
   calculateWorkingHours,
@@ -426,6 +435,13 @@ export interface DatabaseSchema {
   testimonialsSettings?: TestimonialsDisplaySettings;
   staffMembers?: StaffMemberRecord[];
   staffSequence?: number;
+  /** Soft-deleted staff records (history preserved, restorable). */
+  staffTrash?: StaffTrashRecord[];
+  /** Super-Admin-managed department and designation master data. */
+  staffDepartments?: DepartmentMasterItem[];
+  staffDesignations?: DesignationMasterItem[];
+  /** Super-Admin-defined custom staff fields. */
+  staffCustomFields?: StaffCustomFieldDefinition[];
   dailyAttendance?: DailyAttendanceRecord[];
   leaveRequests?: LeaveRequestRecord[];
   holidays?: HolidayRecord[];
@@ -804,6 +820,41 @@ class PersistentDatabase {
           actorName,
           actorRole
         );
+      },
+      // Auto-generate a Tax Invoice for an approved order that has none yet.
+      generateInvoiceForOrder: (order, actorName) => this.generateInvoiceForOrder(order, actorName),
+      // Publish realtime events to every dashboard whenever the ledger changes.
+      onLedgerChange: ({ kind, transaction, order, invoice, actorName }) => {
+        const ownerEmail =
+          order?.customer?.email || invoice?.email || transaction.customerEmail || '';
+        const eventType =
+          kind === 'verified'
+            ? 'payment:verified'
+            : kind === 'rejected'
+            ? 'payment:rejected'
+            : kind === 'refunded'
+            ? 'payment:verified'
+            : 'payment:submitted';
+        const timestamp = new Date().toISOString();
+        if (order) {
+          orderRealtimeHub.broadcast({
+            type: eventType,
+            order: { ...order },
+            invoice: invoice ? { ...invoice } : undefined,
+            actorName: actorName || 'Accounts',
+            customerEmail: ownerEmail,
+            timestamp,
+          } as any);
+        }
+        if (invoice && !order) {
+          orderRealtimeHub.broadcast({
+            type: 'invoice:updated',
+            invoice: { ...invoice },
+            actorName: actorName || 'Accounts',
+            customerEmail: ownerEmail,
+            timestamp,
+          } as any);
+        }
       },
     });
     this.cinematicVideos = new CinematicVideoService({
@@ -3054,6 +3105,7 @@ class PersistentDatabase {
 
     order.orderStatus = status;
     order.updatedAt = now;
+    order.updatedBy = adminName;
     if (cleanCourier) order.trackingCourier = cleanCourier;
     if (cleanTracking) order.trackingNumber = cleanTracking;
     if (cleanEta) order.estimatedDeliveryDate = cleanEta;
@@ -3064,6 +3116,35 @@ class PersistentDatabase {
       order.dispatchedAt = now;
     } else if (status === 'Delivered') {
       order.deliveredAt = now;
+      order.deliveredBy = adminName;
+    }
+
+    // Keep an explicit, independent delivery lifecycle in sync with the order
+    // status. Delivery NEVER touches paymentStatus - payment stays its own track.
+    if (status === 'Confirmed' || status === 'Processing') {
+      order.deliveryStatus = status === 'Processing' ? 'Processing' : order.deliveryStatus || 'Processing';
+    } else if (status === 'Dispatched') {
+      order.deliveryStatus = 'Dispatched';
+    } else if (status === 'Delivered') {
+      order.deliveryStatus = 'Delivered';
+    }
+
+    // Keep any linked Delivery Challan in step with the dispatch/delivery event.
+    if (status === 'Dispatched' || status === 'Delivered') {
+      const linkedChallan = (this.data.deliveryChallans || []).find(
+        (c) => (c.orderId && c.orderId === order.id) || (order.challanId && c.id === order.challanId)
+      );
+      if (linkedChallan && linkedChallan.status !== 'Cancelled') {
+        if (status === 'Dispatched' && ['Draft', 'Issued'].includes(linkedChallan.status)) {
+          linkedChallan.status = 'Dispatched';
+          linkedChallan.dispatchedAt = linkedChallan.dispatchedAt || now;
+          linkedChallan.updatedAt = now;
+        } else if (status === 'Delivered') {
+          linkedChallan.status = 'Delivered';
+          linkedChallan.deliveredAt = linkedChallan.deliveredAt || now;
+          linkedChallan.updatedAt = now;
+        }
+      }
     }
 
     let emailNotification: OrderEmailNotification | undefined;
@@ -4831,6 +4912,7 @@ class PersistentDatabase {
       const nextItems = Array.isArray(payload.items) ? payload.items : existing.items;
       const nextShapes = Array.isArray(payload.customShapes) ? payload.customShapes : (existing.customShapes || []);
       const nextRoutes = Array.isArray(payload.utilityRoutes) ? payload.utilityRoutes : (existing.utilityRoutes || []);
+      const nextDrawings = Array.isArray(payload.drawings) ? payload.drawings : (existing.drawings || []);
       const nextLayers = Array.isArray(payload.layers) ? normalizePlannerLayers(payload.layers) : (existing.layers || normalizePlannerLayers(null));
       const nextSnap = payload.snapSettings || existing.snapSettings;
 
@@ -4843,6 +4925,7 @@ class PersistentDatabase {
         items: JSON.parse(JSON.stringify(nextItems)),
         customShapes: JSON.parse(JSON.stringify(nextShapes)),
         utilityRoutes: JSON.parse(JSON.stringify(nextRoutes)),
+        drawings: JSON.parse(JSON.stringify(nextDrawings)),
         layers: JSON.parse(JSON.stringify(nextLayers)),
         wallFinishId: payload.wallFinishId || existing.wallFinishId || this.getPlannerMaterials().defaultWallFinishId,
         floorFinishId: payload.floorFinishId || existing.floorFinishId || this.getPlannerMaterials().defaultFloorFinishId,
@@ -4860,6 +4943,7 @@ class PersistentDatabase {
         items: nextItems,
         customShapes: nextShapes,
         utilityRoutes: nextRoutes,
+        drawings: nextDrawings,
         layers: nextLayers,
         snapSettings: nextSnap,
         versionHistory,
@@ -4880,6 +4964,7 @@ class PersistentDatabase {
     const initItems = Array.isArray(payload.items) ? payload.items : [];
     const initShapes = Array.isArray(payload.customShapes) ? payload.customShapes : [];
     const initRoutes = Array.isArray(payload.utilityRoutes) ? payload.utilityRoutes : [];
+    const initDrawings = Array.isArray(payload.drawings) ? payload.drawings : [];
     const initLayers = normalizePlannerLayers(payload.layers);
 
     const firstSnapshot: PlannerDesignVersionSnapshot = {
@@ -4891,6 +4976,7 @@ class PersistentDatabase {
       items: JSON.parse(JSON.stringify(initItems)),
       customShapes: JSON.parse(JSON.stringify(initShapes)),
       utilityRoutes: JSON.parse(JSON.stringify(initRoutes)),
+      drawings: JSON.parse(JSON.stringify(initDrawings)),
       layers: JSON.parse(JSON.stringify(initLayers)),
       wallFinishId: payload.wallFinishId || this.getPlannerMaterials().defaultWallFinishId,
       floorFinishId: payload.floorFinishId || this.getPlannerMaterials().defaultFloorFinishId,
@@ -4909,6 +4995,7 @@ class PersistentDatabase {
       items: initItems,
       customShapes: initShapes,
       utilityRoutes: initRoutes,
+      drawings: initDrawings,
       layers: initLayers,
       snapSettings: payload.snapSettings,
       versionHistory: [firstSnapshot],
@@ -4952,6 +5039,7 @@ class PersistentDatabase {
       items: JSON.parse(JSON.stringify(targetSnap.items)),
       customShapes: JSON.parse(JSON.stringify(targetSnap.customShapes || [])),
       utilityRoutes: JSON.parse(JSON.stringify(targetSnap.utilityRoutes || [])),
+      drawings: JSON.parse(JSON.stringify(targetSnap.drawings || [])),
       layers: normalizePlannerLayers(targetSnap.layers),
       wallFinishId: targetSnap.wallFinishId || existing.wallFinishId || this.getPlannerMaterials().defaultWallFinishId,
       floorFinishId: targetSnap.floorFinishId || existing.floorFinishId || this.getPlannerMaterials().defaultFloorFinishId,
@@ -4964,6 +5052,7 @@ class PersistentDatabase {
       items: JSON.parse(JSON.stringify(targetSnap.items)),
       customShapes: JSON.parse(JSON.stringify(targetSnap.customShapes || [])),
       utilityRoutes: JSON.parse(JSON.stringify(targetSnap.utilityRoutes || [])),
+      drawings: JSON.parse(JSON.stringify(targetSnap.drawings || [])),
       layers: normalizePlannerLayers(targetSnap.layers),
       versionHistory: [...(existing.versionHistory || []), restoredSnap].slice(-25),
       updatedAt: now,
@@ -9740,8 +9829,68 @@ class PersistentDatabase {
     if (!Array.isArray(this.data.monthlySalaries)) this.data.monthlySalaries = [];
     if (!Array.isArray(this.data.projectSites)) this.data.projectSites = [];
     if (!Array.isArray(this.data.staffLoginHistory)) this.data.staffLoginHistory = [];
+    if (!Array.isArray(this.data.staffTrash)) this.data.staffTrash = [];
+    if (!Array.isArray(this.data.staffCustomFields)) this.data.staffCustomFields = [];
     if (!this.data.administrationSettings) {
       this.data.administrationSettings = { ...DEFAULT_ADMINISTRATION_SETTINGS };
+    }
+    const nowIso = new Date().toISOString();
+    if (!Array.isArray(this.data.staffDepartments)) {
+      this.data.staffDepartments = DEFAULT_STAFF_DEPARTMENTS.map((name, idx) => ({
+        id: `dept-${idx + 1}`,
+        name,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        updatedBy: 'System Seed',
+      }));
+    }
+    if (!Array.isArray(this.data.staffDesignations)) {
+      this.data.staffDesignations = DEFAULT_STAFF_DESIGNATIONS.map((name, idx) => ({
+        id: `desig-${idx + 1}`,
+        name,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        updatedBy: 'System Seed',
+      }));
+    }
+    // Backfill any staff department/designation values not yet present in master lists so they remain editable/assignable.
+    const ensureDept = (name: string) => {
+      const trimmed = (name || '').trim();
+      if (!trimmed) return;
+      const exists = (this.data.staffDepartments || []).some((d) => d.name.trim().toLowerCase() === trimmed.toLowerCase());
+      if (!exists) {
+        const deptRow: DepartmentMasterItem = {
+          id: `dept-extra-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: trimmed,
+          active: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          updatedBy: 'System Migration',
+        };
+        this.data.staffDepartments!.push(deptRow);
+      }
+    };
+    const ensureDesig = (name: string) => {
+      const trimmed = (name || '').trim();
+      if (!trimmed) return;
+      const exists = (this.data.staffDesignations || []).some((d) => d.name.trim().toLowerCase() === trimmed.toLowerCase());
+      if (!exists) {
+        const desigRow: DesignationMasterItem = {
+          id: `desig-extra-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: trimmed,
+          active: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          updatedBy: 'System Migration',
+        };
+        this.data.staffDesignations!.push(desigRow);
+      }
+    };
+    for (const staff of this.data.staffMembers || []) {
+      ensureDept(staff.department);
+      ensureDesig(staff.designation);
     }
   }
 
@@ -9987,6 +10136,22 @@ class PersistentDatabase {
       status: input.status || 'Active',
       documents: Array.isArray(input.documents) ? input.documents : [],
       remarks: input.remarks ? String(input.remarks).trim() : undefined,
+      // --- Extended Staff Master fields (Personal, Employment, Custom Fields) ---
+      dateOfBirth: input.dateOfBirth ? String(input.dateOfBirth).trim() : undefined,
+      gender: input.gender || undefined,
+      permanentAddress: input.permanentAddress ? String(input.permanentAddress).trim() : undefined,
+      emergencyContactName: input.emergencyContactName ? String(input.emergencyContactName).trim() : undefined,
+      emergencyContactMobile: input.emergencyContactMobile ? String(input.emergencyContactMobile).trim() : undefined,
+      idDocumentType: input.idDocumentType ? String(input.idDocumentType).trim() : undefined,
+      idDocumentNumber: input.idDocumentNumber ? String(input.idDocumentNumber).trim() : undefined,
+      employeeType: input.employeeType || undefined,
+      shift: input.shift ? String(input.shift).trim() : undefined,
+      workingHours: input.workingHours ? String(input.workingHours).trim() : undefined,
+      allowances: input.allowances !== undefined ? Math.max(0, Number(input.allowances || 0)) : undefined,
+      deductions: input.deductions !== undefined ? Math.max(0, Number(input.deductions || 0)) : undefined,
+      overtimeRules: input.overtimeRules ? String(input.overtimeRules).trim() : undefined,
+      reportingManagerId: input.reportingManagerId ? String(input.reportingManagerId).trim() : undefined,
+      customFieldValues: Array.isArray(input.customFieldValues) ? input.customFieldValues : undefined,
       createdAt: now,
       createdBy: actorName,
       updatedAt: now,
@@ -10086,6 +10251,9 @@ class PersistentDatabase {
       selfPermissions: Array.isArray(merged.selfPermissions)
         ? Array.from(new Set(merged.selfPermissions))
         : existing.selfPermissions || [],
+      allowances: merged.allowances !== undefined ? Math.max(0, Number(merged.allowances || 0)) : existing.allowances,
+      deductions: merged.deductions !== undefined ? Math.max(0, Number(merged.deductions || 0)) : existing.deductions,
+      customFieldValues: Array.isArray(merged.customFieldValues) ? merged.customFieldValues : existing.customFieldValues,
       updatedAt: now,
       updatedBy: actorName,
     };
@@ -10150,16 +10318,56 @@ class PersistentDatabase {
     return res.staff;
   }
 
+  /**
+   * Soft-delete (move to Staff Recycle Bin). History is preserved so the record
+   * can be restored later; active sessions are revoked immediately.
+   */
   public async deleteStaffMemberForCleanup(
+    id: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<{ deletedId: string; softDeleted: boolean }> {
+    this.ensureAdministrationHydrated();
+    const existing = (this.data.staffMembers || []).find((s) => s.id === id);
+    if (!existing) throw new Error('Staff record not found.');
+    this.revokeActiveStaffSessions(id, 'Staff record moved to recycle bin');
+    const now = new Date().toISOString();
+    const trashed: StaffMember = {
+      ...this.toPublicStaffMember({ ...existing, loginAccessEnabled: false, websiteLoginOverride: false }),
+      status: 'Deleted',
+      deletedAt: now,
+      deletedBy: actorName,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    this.data.staffMembers = (this.data.staffMembers || []).filter((s) => s.id !== id);
+    // Replace any previous trash entry for the same id (idempotent).
+    this.data.staffTrash = (this.data.staffTrash || []).filter((t) => t.staff.id !== id);
+    this.data.staffTrash.unshift({ staff: trashed, deletedAt: now, deletedBy: actorName });
+    // Attendance / salary / leave / login history are intentionally retained.
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      'STAFF_MOVED_TO_TRASH',
+      'StaffMember',
+      id,
+      `Moved staff ${existing.employeeCode} (${existing.fullName}) to Recycle Bin — history preserved`
+    );
+    await this.persist();
+    return { deletedId: id, softDeleted: true };
+  }
+
+  /** Permanently purge a soft-deleted staff record and all of its history. */
+  public async permanentlyDeleteStaffMember(
     id: string,
     actorName = 'Super Admin',
     actorRole = 'super_admin'
   ): Promise<{ deletedId: string }> {
     this.ensureAdministrationHydrated();
-    const existing = (this.data.staffMembers || []).find((s) => s.id === id);
-    if (!existing) throw new Error('Staff record not found.');
-    this.revokeActiveStaffSessions(id, 'Staff record removed');
-    this.data.staffMembers = (this.data.staffMembers || []).filter((s) => s.id !== id);
+    const trashIdx = (this.data.staffTrash || []).findIndex((t) => t.staff.id === id);
+    if (trashIdx === -1) throw new Error('Staff record not found in Recycle Bin.');
+    const trashed = this.data.staffTrash![trashIdx].staff;
+    this.data.staffTrash = this.data.staffTrash!.filter((t) => t.staff.id !== id);
     this.data.dailyAttendance = (this.data.dailyAttendance || []).filter((a) => a.staffId !== id);
     this.data.monthlySalaries = (this.data.monthlySalaries || []).filter((m) => m.staffId !== id);
     this.data.salaryAdvances = (this.data.salaryAdvances || []).filter((a) => a.staffId !== id);
@@ -10168,13 +10376,340 @@ class PersistentDatabase {
     await this.addAuditLog(
       actorName,
       actorRole,
-      'STAFF_DELETED',
+      'STAFF_PERMANENTLY_DELETED',
       'StaffMember',
       id,
-      `Removed staff ${existing.employeeCode} (${existing.fullName})`
+      `Permanently deleted staff ${trashed.employeeCode} (${trashed.fullName}) and all linked history`
     );
     await this.persist();
     return { deletedId: id };
+  }
+
+  public getStaffTrash(): StaffMember[] {
+    this.ensureAdministrationHydrated();
+    return (this.data.staffTrash || []).map((t) => t.staff);
+  }
+
+  /** Restore a soft-deleted staff record back into the active Staff Register. */
+  public async restoreStaffMember(
+    id: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<StaffMember> {
+    this.ensureAdministrationHydrated();
+    const trashIdx = (this.data.staffTrash || []).findIndex((t) => t.staff.id === id);
+    if (trashIdx === -1) throw new Error('Staff record not found in Recycle Bin.');
+    const trashed = this.data.staffTrash![trashIdx].staff;
+    const restored: StaffMember = {
+      ...trashed,
+      status: trashed.status === 'Deleted' ? 'Inactive' : trashed.status,
+      deletedAt: undefined,
+      deletedBy: undefined,
+      loginAccessEnabled: false,
+      websiteLoginOverride: false,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorName,
+    };
+    this.data.staffTrash = this.data.staffTrash!.filter((t) => t.staff.id !== id);
+    this.data.staffMembers = [restored as StaffMemberRecord, ...(this.data.staffMembers || []).filter((s) => s.id !== id)];
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      'STAFF_RESTORED',
+      'StaffMember',
+      id,
+      `Restored staff ${restored.employeeCode} (${restored.fullName}) from Recycle Bin`
+    );
+    await this.persist();
+    return this.toPublicStaffMember(restored as StaffMemberRecord);
+  }
+
+  // --- Department & Designation Master Data ---
+
+  public getStaffDepartments(): DepartmentMasterItem[] {
+    this.ensureAdministrationHydrated();
+    return this.data.staffDepartments || [];
+  }
+
+  public async saveStaffDepartment(
+    input: Partial<DepartmentMasterItem> & { id?: string },
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<DepartmentMasterItem> {
+    this.ensureAdministrationHydrated();
+    const name = String(input.name || '').trim();
+    if (!name) throw new Error('Department name is required.');
+    const list = this.data.staffDepartments || [];
+    if (list.some((d) => d.id !== input.id && d.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new Error('A department with this name already exists.');
+    }
+    const now = new Date().toISOString();
+    if (input.id) {
+      const idx = list.findIndex((d) => d.id === input.id);
+      if (idx === -1) throw new Error('Department not found.');
+      const prev = list[idx];
+      const next: DepartmentMasterItem = {
+        ...prev,
+        name,
+        description: input.description !== undefined ? String(input.description || '').trim() : prev.description,
+        active: input.active !== undefined ? Boolean(input.active) : prev.active,
+        updatedAt: now,
+        updatedBy: actorName,
+      };
+      list[idx] = next;
+      this.data.staffDepartments = list;
+      // Propagate rename to existing staff records so historical data stays consistent.
+      if (prev.name !== name) {
+        this.data.staffMembers = (this.data.staffMembers || []).map((s) =>
+          s.department === prev.name ? { ...s, department: name, updatedAt: now, updatedBy: actorName } : s
+        );
+      }
+      await this.addAuditLog(actorName, actorRole, 'STAFF_DEPARTMENT_UPDATED', 'DepartmentMaster', next.id, `Updated department "${prev.name}" → "${next.name}" (${next.active ? 'Active' : 'Inactive'})`);
+      await this.persist();
+      return next;
+    }
+    const created: DepartmentMasterItem = {
+      id: `dept-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      description: input.description ? String(input.description).trim() : undefined,
+      active: input.active !== undefined ? Boolean(input.active) : true,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    list.push(created);
+    this.data.staffDepartments = list;
+    await this.addAuditLog(actorName, actorRole, 'STAFF_DEPARTMENT_CREATED', 'DepartmentMaster', created.id, `Added department "${created.name}"`);
+    await this.persist();
+    return created;
+  }
+
+  public async deleteStaffDepartment(
+    id: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<DepartmentMasterItem> {
+    this.ensureAdministrationHydrated();
+    const list = this.data.staffDepartments || [];
+    const idx = list.findIndex((d) => d.id === id);
+    if (idx === -1) throw new Error('Department not found.');
+    const prev = list[idx];
+    const inUse = (this.data.staffMembers || []).some((s) => s.department === prev.name);
+    // Department is never hard-deleted when history depends on it — deactivate instead.
+    const next: DepartmentMasterItem = { ...prev, active: false, updatedAt: new Date().toISOString(), updatedBy: actorName };
+    list[idx] = next;
+    this.data.staffDepartments = list;
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      inUse ? 'STAFF_DEPARTMENT_DEACTIVATED' : 'STAFF_DEPARTMENT_ARCHIVED',
+      'DepartmentMaster',
+      id,
+      inUse
+        ? `Deactivated department "${prev.name}" (assigned to existing staff — history preserved)`
+        : `Archived department "${prev.name}"`
+    );
+    await this.persist();
+    return next;
+  }
+
+  public getStaffDesignations(): DesignationMasterItem[] {
+    this.ensureAdministrationHydrated();
+    return this.data.staffDesignations || [];
+  }
+
+  public async saveStaffDesignation(
+    input: Partial<DesignationMasterItem> & { id?: string },
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<DesignationMasterItem> {
+    this.ensureAdministrationHydrated();
+    const name = String(input.name || '').trim();
+    if (!name) throw new Error('Designation name is required.');
+    const list = this.data.staffDesignations || [];
+    if (list.some((d) => d.id !== input.id && d.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new Error('A designation with this name already exists.');
+    }
+    const now = new Date().toISOString();
+    if (input.id) {
+      const idx = list.findIndex((d) => d.id === input.id);
+      if (idx === -1) throw new Error('Designation not found.');
+      const prev = list[idx];
+      const next: DesignationMasterItem = {
+        ...prev,
+        name,
+        department: input.department !== undefined ? String(input.department || '').trim() : prev.department,
+        level: input.level !== undefined ? String(input.level || '').trim() : prev.level,
+        active: input.active !== undefined ? Boolean(input.active) : prev.active,
+        updatedAt: now,
+        updatedBy: actorName,
+      };
+      list[idx] = next;
+      this.data.staffDesignations = list;
+      if (prev.name !== name) {
+        this.data.staffMembers = (this.data.staffMembers || []).map((s) =>
+          s.designation === prev.name ? { ...s, designation: name, updatedAt: now, updatedBy: actorName } : s
+        );
+      }
+      await this.addAuditLog(actorName, actorRole, 'STAFF_DESIGNATION_UPDATED', 'DesignationMaster', next.id, `Updated designation "${prev.name}" → "${next.name}" (${next.active ? 'Active' : 'Inactive'})`);
+      await this.persist();
+      return next;
+    }
+    const created: DesignationMasterItem = {
+      id: `desig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      department: input.department ? String(input.department).trim() : undefined,
+      level: input.level ? String(input.level).trim() : undefined,
+      active: input.active !== undefined ? Boolean(input.active) : true,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    list.push(created);
+    this.data.staffDesignations = list;
+    await this.addAuditLog(actorName, actorRole, 'STAFF_DESIGNATION_CREATED', 'DesignationMaster', created.id, `Added designation "${created.name}"`);
+    await this.persist();
+    return created;
+  }
+
+  public async deleteStaffDesignation(
+    id: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<DesignationMasterItem> {
+    this.ensureAdministrationHydrated();
+    const list = this.data.staffDesignations || [];
+    const idx = list.findIndex((d) => d.id === id);
+    if (idx === -1) throw new Error('Designation not found.');
+    const prev = list[idx];
+    const inUse = (this.data.staffMembers || []).some((s) => s.designation === prev.name);
+    const next: DesignationMasterItem = { ...prev, active: false, updatedAt: new Date().toISOString(), updatedBy: actorName };
+    list[idx] = next;
+    this.data.staffDesignations = list;
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      inUse ? 'STAFF_DESIGNATION_DEACTIVATED' : 'STAFF_DESIGNATION_ARCHIVED',
+      'DesignationMaster',
+      id,
+      inUse
+        ? `Deactivated designation "${prev.name}" (assigned to existing staff — history preserved)`
+        : `Archived designation "${prev.name}"`
+    );
+    await this.persist();
+    return next;
+  }
+
+  // --- Custom Staff Fields ---
+
+  public getStaffCustomFields(): StaffCustomFieldDefinition[] {
+    this.ensureAdministrationHydrated();
+    return [...(this.data.staffCustomFields || [])].sort((a, b) => a.order - b.order);
+  }
+
+  public async saveStaffCustomField(
+    input: Partial<StaffCustomFieldDefinition> & { id?: string },
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<StaffCustomFieldDefinition> {
+    this.ensureAdministrationHydrated();
+    const label = String(input.label || '').trim();
+    if (!label) throw new Error('Custom field label is required.');
+    const validTypes: StaffCustomFieldType[] = ['text', 'number', 'date', 'dropdown', 'checkbox', 'file', 'longtext'];
+    const type = (input.type || 'text') as StaffCustomFieldType;
+    if (!validTypes.includes(type)) throw new Error('Invalid custom field type.');
+    const now = new Date().toISOString();
+    const list = this.data.staffCustomFields || [];
+    if (input.id) {
+      const idx = list.findIndex((f) => f.id === input.id);
+      if (idx === -1) throw new Error('Custom field not found.');
+      const prev = list[idx];
+      const next: StaffCustomFieldDefinition = {
+        ...prev,
+        label,
+        type,
+        options: type === 'dropdown' ? (Array.isArray(input.options) ? input.options.map((o) => String(o).trim()).filter(Boolean) : prev.options) : undefined,
+        required: input.required !== undefined ? Boolean(input.required) : prev.required,
+        active: input.active !== undefined ? Boolean(input.active) : prev.active,
+        order: input.order !== undefined ? Number(input.order) : prev.order,
+        updatedAt: now,
+        updatedBy: actorName,
+      };
+      list[idx] = next;
+      this.data.staffCustomFields = list;
+      await this.addAuditLog(actorName, actorRole, 'STAFF_CUSTOM_FIELD_UPDATED', 'StaffCustomField', next.id, `Updated custom field "${next.label}" (${next.type}, ${next.active ? 'Active' : 'Inactive'})`);
+      await this.persist();
+      return next;
+    }
+    const nextOrder = list.reduce((max, f) => Math.max(max, f.order), 0) + 1;
+    const created: StaffCustomFieldDefinition = {
+      id: `scf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      type,
+      options: type === 'dropdown' ? (Array.isArray(input.options) ? input.options.map((o) => String(o).trim()).filter(Boolean) : []) : undefined,
+      required: Boolean(input.required),
+      active: input.active !== undefined ? Boolean(input.active) : true,
+      order: input.order !== undefined ? Number(input.order) : nextOrder,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    list.push(created);
+    this.data.staffCustomFields = list;
+    await this.addAuditLog(actorName, actorRole, 'STAFF_CUSTOM_FIELD_CREATED', 'StaffCustomField', created.id, `Created custom field "${created.label}" (${created.type})`);
+    await this.persist();
+    return created;
+  }
+
+  public async reorderStaffCustomFields(
+    orderedIds: string[],
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<StaffCustomFieldDefinition[]> {
+    this.ensureAdministrationHydrated();
+    const list = this.data.staffCustomFields || [];
+    const idxMap = new Map<string, number>();
+    orderedIds.forEach((id, i) => idxMap.set(id, i + 1));
+    let tail = orderedIds.length + 1;
+    const now = new Date().toISOString();
+    this.data.staffCustomFields = list.map((f) => ({
+      ...f,
+      order: idxMap.get(f.id) ?? tail++,
+      updatedAt: now,
+      updatedBy: actorName,
+    }));
+    await this.addAuditLog(actorName, actorRole, 'STAFF_CUSTOM_FIELDS_REORDERED', 'StaffCustomField', 'order', `Reordered ${orderedIds.length} custom fields`);
+    await this.persist();
+    return this.getStaffCustomFields();
+  }
+
+  /**
+   * Deactivates a custom field. Existing saved values are retained on staff records
+   * so re-activating restores them. Pass `hardDelete: true` only for fields never used.
+   */
+  public async deleteStaffCustomField(
+    id: string,
+    hardDelete: boolean,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<{ id: string; deactivated: boolean; deleted: boolean }> {
+    this.ensureAdministrationHydrated();
+    const list = this.data.staffCustomFields || [];
+    const idx = list.findIndex((f) => f.id === id);
+    if (idx === -1) throw new Error('Custom field not found.');
+    const inUse = (this.data.staffMembers || []).some((s) => (s.customFieldValues || []).some((v) => v.fieldId === id));
+    if (hardDelete && !inUse) {
+      const removed = list[idx];
+      this.data.staffCustomFields = list.filter((f) => f.id !== id);
+      await this.addAuditLog(actorName, actorRole, 'STAFF_CUSTOM_FIELD_DELETED', 'StaffCustomField', id, `Deleted unused custom field "${removed.label}"`);
+      await this.persist();
+      return { id, deactivated: false, deleted: true };
+    }
+    list[idx] = { ...list[idx], active: false, updatedAt: new Date().toISOString(), updatedBy: actorName };
+    this.data.staffCustomFields = list;
+    await this.addAuditLog(actorName, actorRole, 'STAFF_CUSTOM_FIELD_DEACTIVATED', 'StaffCustomField', id, `Deactivated custom field "${list[idx].label}" (existing values preserved)`);
+    await this.persist();
+    return { id, deactivated: true, deleted: false };
   }
 
   // --- Staff Site Login Auth (Strictly Isolated from Customer & Admin Logins) ---

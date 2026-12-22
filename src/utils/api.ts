@@ -80,6 +80,9 @@ import {
   StaffMember,
   StaffStatus,
   StaffWorkLocation,
+  StaffCustomFieldDefinition,
+  DepartmentMasterItem,
+  DesignationMasterItem,
   DailyAttendanceRecord,
   AttendanceStatus,
   MonthlyAttendanceSummaryRow,
@@ -2595,6 +2598,150 @@ export const api = {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to update staff status');
     return data.staff;
+  },
+
+  // Soft-delete (move to Recycle Bin).
+  async deleteAdminStaff(id: string): Promise<{ deletedId: string; softDeleted: boolean }> {
+    const res = await fetch(`/api/admin/administration/staff/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to move staff to recycle bin');
+    return { deletedId: data.deletedId, softDeleted: Boolean(data.softDeleted) };
+  },
+
+  async getAdminStaffTrash(): Promise<StaffMember[]> {
+    const res = await fetch('/api/admin/administration/staff-trash', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load staff recycle bin');
+    return data.staff || [];
+  },
+
+  async restoreAdminStaff(id: string): Promise<StaffMember> {
+    const res = await fetch(`/api/admin/administration/staff-trash/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to restore staff record');
+    return data.staff;
+  },
+
+  async permanentlyDeleteAdminStaff(id: string): Promise<{ deletedId: string }> {
+    const res = await fetch(`/api/admin/administration/staff-trash/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to permanently delete staff record');
+    return { deletedId: data.deletedId };
+  },
+
+  // Department & Designation master data
+  async getAdminStaffDepartments(): Promise<DepartmentMasterItem[]> {
+    const res = await fetch('/api/admin/administration/staff-departments', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load departments');
+    return data.departments || [];
+  },
+
+  async saveAdminStaffDepartment(
+    payload: Partial<DepartmentMasterItem> & { id?: string }
+  ): Promise<DepartmentMasterItem> {
+    const res = await fetch('/api/admin/administration/staff-departments', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save department');
+    return data.department;
+  },
+
+  async deactivateAdminStaffDepartment(id: string): Promise<DepartmentMasterItem> {
+    const res = await fetch(`/api/admin/administration/staff-departments/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to deactivate department');
+    return data.department;
+  },
+
+  async getAdminStaffDesignations(): Promise<DesignationMasterItem[]> {
+    const res = await fetch('/api/admin/administration/staff-designations', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load designations');
+    return data.designations || [];
+  },
+
+  async saveAdminStaffDesignation(
+    payload: Partial<DesignationMasterItem> & { id?: string }
+  ): Promise<DesignationMasterItem> {
+    const res = await fetch('/api/admin/administration/staff-designations', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save designation');
+    return data.designation;
+  },
+
+  async deactivateAdminStaffDesignation(id: string): Promise<DesignationMasterItem> {
+    const res = await fetch(`/api/admin/administration/staff-designations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to deactivate designation');
+    return data.designation;
+  },
+
+  // Custom staff fields
+  async getAdminStaffCustomFields(): Promise<StaffCustomFieldDefinition[]> {
+    const res = await fetch('/api/admin/administration/staff-custom-fields', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load custom fields');
+    return data.fields || [];
+  },
+
+  async saveAdminStaffCustomField(
+    payload: Partial<StaffCustomFieldDefinition> & { id?: string }
+  ): Promise<StaffCustomFieldDefinition> {
+    const res = await fetch('/api/admin/administration/staff-custom-fields', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save custom field');
+    return data.field;
+  },
+
+  async reorderAdminStaffCustomFields(orderedIds: string[]): Promise<StaffCustomFieldDefinition[]> {
+    const res = await fetch('/api/admin/administration/staff-custom-fields/reorder', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ orderedIds }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to reorder custom fields');
+    return data.fields || [];
+  },
+
+  async deleteAdminStaffCustomField(
+    id: string,
+    hardDelete = false
+  ): Promise<{ id: string; deactivated: boolean; deleted: boolean }> {
+    const res = await fetch(
+      `/api/admin/administration/staff-custom-fields/${encodeURIComponent(id)}${hardDelete ? '?hard=1' : ''}`,
+      { method: 'DELETE', headers: authHeaders() }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to remove custom field');
+    return { id: data.id, deactivated: Boolean(data.deactivated), deleted: Boolean(data.deleted) };
   },
 
   async getDailyAttendance(filters?: {

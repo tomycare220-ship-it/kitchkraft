@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ChefWelcomeCharacterConfig, ChefWelcomeConfig } from '../../types';
 import {
   buildUpgradedFlagTexturePack,
@@ -416,8 +415,6 @@ export const CinematicChefWelcomeCanvas: React.FC<CinematicChefWelcomeCanvasProp
     flagGroup.add(flagMesh);
 
     const disposables: Array<{ dispose: () => void }> = [flagGeo, flagMat, envTarget];
-    const mixers: THREE.AnimationMixer[] = [];
-    const gltfMorphTargets: Array<{ mesh: THREE.Mesh; index: number }> = [];
 
     // Load Upgraded Flag Texture Pack (Exact full-colour KitchKraft logo + 4-sided Indian Tricolour border + 3D relief + light mask)
     void buildUpgradedFlagTexturePack(config, companyLogoUrl, isSoftwareGl).then((pack) => {
@@ -512,59 +509,8 @@ export const CinematicChefWelcomeCanvas: React.FC<CinematicChefWelcomeCanvasProp
         });
       };
 
-      if (chefCfg.modelMode === 'glb_3d' && chefCfg.model3dUrl) {
-        const loader = new GLTFLoader();
-        loader.load(
-          chefCfg.model3dUrl,
-          (gltf) => {
-            if (disposed) return;
-            const root = gltf.scene;
-            const box = new THREE.Box3().setFromObject(root);
-            const size = box.getSize(new THREE.Vector3());
-            const center = box.getCenter(new THREE.Vector3());
-            const maxDim = Math.max(size.y, 0.001);
-            const normScale = 3.2 / maxDim;
-            root.scale.setScalar(normScale);
-            root.position.set(
-              -center.x * normScale,
-              -box.min.y * normScale - 1.7,
-              -center.z * normScale
-            );
-            // Face gently toward viewer & center banner
-            root.rotation.y = side === 'left' ? 0.22 : -0.22;
-
-            root.traverse((obj) => {
-              if ((obj as THREE.Mesh).isMesh) {
-                const m = obj as THREE.Mesh;
-                const dict = m.morphTargetDictionary;
-                if (dict) {
-                  const mouthKey = Object.keys(dict).find((k) =>
-                    /mouthopen|jawopen|viseme_aa|open|speak/i.test(k)
-                  );
-                  if (mouthKey !== undefined) {
-                    gltfMorphTargets.push({ mesh: m, index: dict[mouthKey] });
-                  }
-                }
-              }
-            });
-
-            targetGroup.add(root);
-            if (gltf.animations && gltf.animations.length > 0) {
-              const mixer = new THREE.AnimationMixer(root);
-              mixer.clipAction(gltf.animations[0]).play();
-              mixers.push(mixer);
-            }
-          },
-          undefined,
-          () => {
-            if (!disposed) {
-              attachStudioPortrait();
-            }
-          }
-        );
-      } else {
-        attachStudioPortrait();
-      }
+      // .GLB / GLTF chef model loading has been removed; always use the studio portrait.
+      attachStudioPortrait();
     };
 
     setupChef('left', config.maleChef, maleGroup);
@@ -802,23 +748,7 @@ export const CinematicChefWelcomeCanvas: React.FC<CinematicChefWelcomeCanvasProp
         }
       }
 
-      for (const target of gltfMorphTargets) {
-        if (target.mesh.morphTargetInfluences) {
-          const val = speaking
-            ? Math.max(0, Math.min(0.85, 0.4 + 0.4 * Math.sin(simTime * 14)))
-            : 0;
-          target.mesh.morphTargetInfluences[target.index] = val;
-        }
-      }
-
-      // 4. GLTF animation mixers
-      for (const mixer of mixers) {
-        if (!isPausedRef.current && !reducedMotion) {
-          mixer.update(dt);
-        }
-      }
-
-      // 5. Subtle cinematic camera choreography
+      // 4. Subtle cinematic camera choreography
       const depthFactor = (config.animation.depth3dIntensity || 75) / 100;
       if (!reducedMotion && config.animation.cameraMovement === 'subtle_push') {
         camera.position.z = baseCameraZ + (1 - progress) * 0.55 * depthFactor;

@@ -17,7 +17,6 @@ import {
 import { WebsitePageContent, WebsiteSettings } from '../types';
 import { CmsPageSectionsRenderer } from '../components/common/CmsPageSectionsRenderer';
 import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProfile';
-import { KitchKraftLocatorMap } from '../components/maps/KitchKraftLocatorMap';
 import { CinematicHeroVideoLayer } from '../components/common/CinematicHeroVideoLayer';
 import { api } from '../utils/api';
 
@@ -28,17 +27,27 @@ interface ContactViewProps {
   initialCity?: string;
 }
 
-// Company location as confirmed so far — no exact street address invented.
-const COMPANY_MAP_LOCATION = 'Jandaha, Vaishali, Bihar, India';
+// Official Google Business Profile listing for KitchKraft Industries (Vijay Chowk, Harprasad, Hazrat Jandaha, Bihar 844505).
+const COMPANY_MAP_FULL_NAME =
+  'KitchKraft Industries- Commercial Kitchen Equipment Manufacturer';
+const COMPANY_MAP_ADDRESS =
+  'Vijay Chowk, Purbi, Harprasad, Hazrat Jandaha, Bihar 844505';
+const COMPANY_MAP_LOCATION = `${COMPANY_MAP_FULL_NAME}, ${COMPANY_MAP_ADDRESS}`;
+const COMPANY_MAP_PLACE_ID = 'ChIJg8iFzgR57jkRLpJfBL-tl8w';
 const COMPANY_MAP_EMBED_URL = `https://maps.google.com/maps?q=${encodeURIComponent(
   COMPANY_MAP_LOCATION
-)}&t=&z=13&ie=UTF8&iwloc=&output=embed`;
+)}&t=&z=16&ie=UTF8&iwloc=&output=embed`;
 const COMPANY_MAP_DIRECTIONS_URL = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
   COMPANY_MAP_LOCATION
-)}`;
+)}&destination_place_id=${COMPANY_MAP_PLACE_ID}`;
 const COMPANY_MAP_LARGER_URL = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
   COMPANY_MAP_LOCATION
-)}`;
+)}&query_place_id=${COMPANY_MAP_PLACE_ID}`;
+const CORPORATE_OFFICE_MAP_LOCATION = 'Sadhna Sadan, North Sri Krishna Puri, Patna, Bihar 800013';
+const CORPORATE_OFFICE_MAP_COORDS = { lat: 25.6207402, lng: 85.1085251 };
+const NEW_DELHI_BRANCH_MAP_LOCATION =
+  'IKE, 215, Smarak Park, Mundka, New Delhi, Delhi 110041';
+const NEW_DELHI_BRANCH_MAP_COORDS = { lat: 28.6819354, lng: 77.0273594 };
 
 export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent, onNavigate, initialCity }) => {
   const [formData, setFormData] = useState({
@@ -211,10 +220,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
         })}
       </div>
 
-      {/* Interactive Google Maps Locator */}
-      <KitchKraftLocatorMap settings={settings} />
-
-      {/* Company Location — Jandaha, Vaishali, Bihar */}
+      {/* Company Location — Vijay Chowk, Harprasad, Hazrat Jandaha, Bihar 844505 */}
       <section
         className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
         aria-labelledby="contact-company-location-heading"
@@ -233,10 +239,10 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                 id="contact-company-location-heading"
                 className="text-lg font-black text-slate-900"
               >
-                KitchKraft Industries Pvt. Ltd. — Jandaha, Vaishali, Bihar
+                KitchKraft Industries Pvt. Ltd. — Our Offices
               </h2>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Jandaha, Vaishali, Bihar, India
+                Maps for our Factory &amp; Works, Corporate Office in Patna, and New Delhi Branch.
               </p>
             </div>
           </div>
@@ -246,7 +252,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1e3a8a] hover:bg-blue-800 text-white text-xs font-bold transition-colors"
-              aria-label="Get directions to KitchKraft Industries in Jandaha, Vaishali, Bihar on Google Maps"
+              aria-label="Get directions to KitchKraft Industries at Vijay Chowk, Harprasad, Hazrat Jandaha, Bihar 844505 on Google Maps"
             >
               <Navigation className="w-3.5 h-3.5" />
               <span>Get Directions</span>
@@ -256,23 +262,73 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold transition-colors"
-              aria-label="View a larger Google Map of Jandaha, Vaishali, Bihar"
+              aria-label="View a larger Google Map of KitchKraft Industries, Vijay Chowk, Harprasad, Hazrat Jandaha, Bihar 844505"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>View Larger Map</span>
             </a>
           </div>
         </div>
-        <div className="w-full h-[280px] sm:h-[340px] lg:h-[400px] bg-slate-100">
-          <iframe
-            title="Google Map — KitchKraft Industries Pvt. Ltd., Jandaha, Vaishali, Bihar"
-            src={COMPANY_MAP_EMBED_URL}
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-            allowFullScreen
-            className="w-full h-full border-0 block"
-            data-testid="contact-company-map-iframe"
-          />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-4">
+          {[
+            {
+              key: 'factory',
+              name: 'Factory & Works',
+              address: COMPANY_MAP_ADDRESS,
+              location: COMPANY_MAP_LOCATION,
+              coordinates: '25.7113034,85.6105586',
+              placeId: COMPANY_MAP_PLACE_ID,
+            },
+            {
+              key: 'corporate',
+              name: 'Corporate Office',
+              address: CORPORATE_OFFICE_MAP_LOCATION,
+              location: `KitchKraft Industries Corporate Office, ${CORPORATE_OFFICE_MAP_LOCATION}`,
+              coordinates: `${CORPORATE_OFFICE_MAP_COORDS.lat},${CORPORATE_OFFICE_MAP_COORDS.lng}`,
+            },
+            {
+              key: 'branch',
+              name: 'New Delhi Branch',
+              address: NEW_DELHI_BRANCH_MAP_LOCATION,
+              location: `KitchKraft Industries New Delhi Branch, ${NEW_DELHI_BRANCH_MAP_LOCATION}`,
+              coordinates: `${NEW_DELHI_BRANCH_MAP_COORDS.lat},${NEW_DELHI_BRANCH_MAP_COORDS.lng}`,
+            },
+          ].map((office) => (
+            <article
+              key={office.key}
+              className="overflow-hidden rounded-xl border-slate-200 bg-white"
+              data-testid={`contact-office-map-${office.key}`}
+            >
+              <div className="h-[240px] sm:h-[280px] bg-slate-100">
+                <iframe
+                  title={`Google Map — KitchKraft Industries ${office.name}, ${office.address}`}
+                  src={`https://maps.google.com/maps?q=${encodeURIComponent(
+                    office.coordinates
+                  )}&t=&z=15&ie=UTF8&iwloc=&output=embed`}
+                  loading="lazy"
+                  referrerPolicy="no-referrer-when-downgrade"
+                  allowFullScreen
+                  className="w-full h-full border-0 block"
+                  data-testid={`contact-office-map-iframe-${office.key}`}
+                />
+              </div>
+              <div className="p-3 space-y-2">
+                <h3 className="text-sm font-bold text-slate-900">{office.name}</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{office.address}</p>
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                    office.location
+                  )}${office.placeId ? `&destination_place_id=${office.placeId}` : ''}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1e3a8a] hover:underline"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>Get Directions</span>
+                </a>
+              </div>
+            </article>
+          ))}
         </div>
       </section>
 

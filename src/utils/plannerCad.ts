@@ -65,6 +65,8 @@ export interface PlannerCadSnapshot {
   items: PlacedEquipmentItem[];
   customShapes: PlannerCustomShape[];
   utilityRoutes: PlannerUtilityRoute[];
+  /** Free-form CAD drawing pen objects. */
+  drawings?: import('../types/index.ts').PlannerDrawing[];
   layers: PlannerLayerConfig[];
 }
 

@@ -58,6 +58,7 @@ import {
 import { calculateDepositSummary } from '../utils/invoiceDeposit';
 import { getCheckoutDetailsError } from '../utils/checkoutValidation';
 import { isValidPaymentDate, isValidUTR } from '../utils/payment-rules';
+import { deriveOrderPaymentFacts } from '../utils/paymentSync';
 
 export interface CentralPaymentDbBridge {
   getData: () => {
@@ -95,6 +96,16 @@ export interface CentralPaymentDbBridge {
     referenceNumber: string;
     notes?: string;
   }, actorName: string, actorRole: string) => Promise<any>;
+  /** Optional hook: generate a Tax Invoice for an approved order that has none yet. */
+  generateInvoiceForOrder?: (order: Order, actorName: string) => Promise<Invoice | null>;
+  /** Optional hook: publish realtime events after a ledger mutation is persisted. */
+  onLedgerChange?: (change: {
+    kind: 'verified' | 'rejected' | 'submitted' | 'refunded'; 
+    transaction: CentralPaymentTransaction;
+    order?: Order;
+    invoice?: Invoice;
+    actorName?: string;
+  }) => void;
 }
 
 export class CentralPaymentService {
@@ -1020,81 +1031,148 @@ export class CentralPaymentService {
     }
   }
 
+  /**
+   * Recalculate EVERY linked record from the verified transaction ledger.
+   * This is the single place payment status is written for orders, invoices and
+   * quotations, so Admin, Accounts and the Customer portal can never diverge.
+   */
   private syncLinkedEntityStatuses(tx: CentralPaymentTransaction): void {
     const data = this.bridge.getData();
     const allTx = data.centralPaymentTransactions || [];
+    const now = new Date().toISOString();
+    const latestPaymentRef = tx.razorpayPaymentId || tx.utrReference || tx.transactionId;
 
+    // 1) ORDER (and any invoice generated/linked to that order)
     if (tx.orderId) {
       const order = data.orders.find((o) => o.id === tx.orderId);
       if (order) {
         const ordTx = allTx.filter((t) => t.orderId === order.id);
-        const summary = computeOrderPayableSummary(order, ordTx);
-        if (summary.status === 'Paid') {
+        const facts = deriveOrderPaymentFacts(order, ordTx);
+
+        if (facts.isFullyPaid) {
           order.paymentStatus = 'Approved';
           if (
             order.orderStatus === 'Pending Payment' ||
             order.orderStatus === 'Payment Submitted' ||
-            order.orderStatus === 'Payment Under Review'
+            order.orderStatus === 'Payment Under Review' ||
+            order.orderStatus === 'Payment Rejected'
           ) {
             order.orderStatus = 'Confirmed';
-            order.confirmedAt = order.confirmedAt || new Date().toISOString();
+            order.confirmedAt = order.confirmedAt || now;
           }
-        } else if (summary.status === 'Verification Pending') {
+        } else if (facts.pendingVerificationAmount > 0.01) {
           order.paymentStatus = 'Submitted';
           if (order.orderStatus === 'Pending Payment') {
             order.orderStatus = 'Payment Submitted';
           }
-        } else if (summary.status === 'Refunded') {
+        } else if (facts.customerStatus === 'Refunded') {
           order.paymentStatus = 'Refunded';
           order.orderStatus = 'Refunded';
+        } else if (facts.verifiedPaidAmount > 0.01) {
+          // Partially confirmed: amount is real money received, but NOT fully approved yet.
+          order.paymentStatus = 'Under Review';
+          if (order.orderStatus === 'Payment Submitted') {
+            order.orderStatus = 'Payment Under Review';
+          }
         }
-        order.updatedAt = new Date().toISOString();
+        order.updatedAt = now;
+
+        // Mirror the verified payment onto the order's linked tax invoice.
+        const linkedInvoice =
+          data.invoices.find((i) => i.id === order.invoiceId) ||
+          data.invoices.find((i) => i.orderId === order.id);
+        if (linkedInvoice) {
+          this.recalculateInvoice(linkedInvoice, tx, now, latestPaymentRef);
+        }
       }
     }
 
+    // 2) INVOICE (direct invoice payment or linked to an order)
     if (tx.invoiceId) {
       const invoice = data.invoices.find((i) => i.id === tx.invoiceId);
-      if (invoice && invoice.status !== 'Cancelled') {
-        const invTx = allTx.filter((t) => t.invoiceId === invoice.id);
-        const summary = computeInvoicePayableSummary(invoice, invTx);
-        invoice.paidAmount = summary.verifiedPaidAmount;
-        invoice.pendingVerificationAmount = summary.pendingVerificationAmount;
-        invoice.centralPaymentStatus = summary.status;
-
-        const depositCalc = calculateDepositSummary(invoice.grandTotal, summary.verifiedPaidAmount);
-        invoice.depositAmount = depositCalc.depositAmount;
-        invoice.deposit_amount = depositCalc.depositAmount;
-        invoice.remainingBalance = depositCalc.remainingBalance;
-        invoice.remaining_balance = depositCalc.remainingBalance;
-        invoice.paymentStatus = depositCalc.paymentStatus;
-        invoice.payment_status = depositCalc.paymentStatus;
-
-        if (summary.status === 'Paid') {
-          invoice.status = 'Paid';
-          invoice.paymentDate = tx.paymentDate;
-          invoice.paymentReference = tx.razorpayPaymentId || tx.utrReference || tx.transactionId;
-        } else if (summary.status === 'Partially Paid') {
-          invoice.status = 'Partially Paid';
-          invoice.paymentDate = tx.paymentDate;
-          invoice.paymentReference = tx.razorpayPaymentId || tx.utrReference || tx.transactionId;
-        } else {
-          invoice.status = 'Unpaid';
+      if (invoice) {
+        this.recalculateInvoice(invoice, tx, now, latestPaymentRef);
+        // Ensure the invoice points back to its order, and the order sees the invoice.
+        if (invoice.orderId) {
+          const linkedOrder = data.orders.find((o) => o.id === invoice.orderId);
+          if (linkedOrder) {
+            linkedOrder.invoiceId = linkedOrder.invoiceId || invoice.id;
+            linkedOrder.invoiceNumber = linkedOrder.invoiceNumber || invoice.invoiceNumber;
+          }
         }
-        invoice.updatedAt = new Date().toISOString();
       }
     }
 
+    // 3) QUOTATION (advance receipts only; never converts to tax invoice)
     if (tx.quotationId) {
-      // CRITICAL: Recording quotation advance payment MUST NEVER auto-convert quotation to tax invoice!
       const quotation = data.quotations.find((q) => q.id === tx.quotationId);
       if (quotation) {
         const qtTx = allTx.filter((t) => t.quotationId === quotation.id);
         const summary = computeQuotationPayableSummary(quotation, qtTx);
         quotation.advancePaidAmount = summary.verifiedAdvancePaid;
         quotation.advancePaymentStatus = summary.status;
-        quotation.updatedAt = new Date().toISOString();
+        quotation.updatedAt = now;
       }
     }
+  }
+
+  /** Publish a realtime event after a ledger mutation has been persisted. */
+  private emitLedgerChange(
+    kind: 'verified' | 'rejected' | 'submitted' | 'refunded',
+    tx: CentralPaymentTransaction,
+    actorName?: string
+  ): void {
+    if (!this.bridge.onLedgerChange) return;
+    const data = this.bridge.getData();
+    const order = tx.orderId ? data.orders.find((o) => o.id === tx.orderId) : undefined;
+    const invoice = tx.invoiceId ? data.invoices.find((i) => i.id === tx.invoiceId) : undefined;
+    try {
+      this.bridge.onLedgerChange({ kind, transaction: tx, order, invoice, actorName });
+    } catch {
+      // Realtime delivery must never break the financial write path.
+    }
+  }
+
+  /** Write invoice payment fields (both camelCase + snake_case aliases) from the ledger. */
+  private recalculateInvoice(
+    invoice: Invoice,
+    tx: CentralPaymentTransaction,
+    now: string,
+    paymentRef: string
+  ): void {
+    if (invoice.status === 'Cancelled') return;
+    const data = this.bridge.getData();
+    const allTx = data.centralPaymentTransactions || [];
+
+    // Gather transactions explicitly tied to this invoice AND to its parent order.
+    const invTx = allTx.filter(
+      (t) => t.invoiceId === invoice.id || (invoice.orderId && t.orderId === invoice.orderId)
+    );
+    const summary = computeInvoicePayableSummary(invoice, invTx);
+    invoice.paidAmount = summary.verifiedPaidAmount;
+    invoice.pendingVerificationAmount = summary.pendingVerificationAmount;
+    invoice.centralPaymentStatus = summary.status;
+
+    const depositCalc = calculateDepositSummary(invoice.grandTotal, summary.verifiedPaidAmount);
+    invoice.depositAmount = depositCalc.depositAmount;
+    invoice.deposit_amount = depositCalc.depositAmount;
+    invoice.remainingBalance = depositCalc.remainingBalance;
+    invoice.remaining_balance = depositCalc.remainingBalance;
+    invoice.paymentStatus = depositCalc.paymentStatus;
+    invoice.payment_status = depositCalc.paymentStatus;
+
+    if (summary.status === 'Paid') {
+      invoice.status = 'Paid';
+      invoice.paymentDate = tx.paymentDate || invoice.paymentDate;
+      invoice.paymentReference = paymentRef;
+    } else if (summary.status === 'Partially Paid') {
+      invoice.status = 'Partially Paid';
+      invoice.paymentDate = tx.paymentDate || invoice.paymentDate;
+      invoice.paymentReference = paymentRef;
+    } else {
+      invoice.status = 'Unpaid';
+    }
+    invoice.updatedAt = now;
   }
 
   // --- Manual Bank QR / Bank Transfer / Manual Submission ---
@@ -1233,7 +1311,151 @@ export class CentralPaymentService {
       `Submitted manual payment ${tx.transactionId} (${tx.gateway}, ₹${tx.amount}, Ref ${utr}) for ${target.entityNumber}. Status: Verification Pending.`
     );
     await this.bridge.persist();
+    this.emitLedgerChange('submitted', tx, payload.actorName || target.customerName);
     return tx;
+  }
+
+  /**
+   * Backfill/attach a verified ledger transaction for an order that was approved
+   * through the legacy `/api/payments/verify` route (no central transaction row).
+   * Returns the existing verified transaction if one already exists, so repeated
+   * calls are idempotent and never create duplicate receipts.
+   */
+  public async ensureVerifiedOrderTransaction(
+    orderId: string,
+    payload: { utrReference?: string; methodKey?: CentralPaymentMethodKey; verifiedBy: string; verifiedByRole: string; remark?: string }
+  ): Promise<{ transaction: CentralPaymentTransaction; order?: Order; invoice?: Invoice }> {
+    this.ensureInitialized();
+    const data = this.bridge.getData();
+    const order = data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
+    if (!order) throw new Error('Order not found.');
+
+    const existingVerified = (data.centralPaymentTransactions || []).find(
+      (t) => t.orderId === order.id && t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected'
+    );
+    if (existingVerified) {
+      this.syncLinkedEntityStatuses(existingVerified);
+      await this.bridge.persist();
+      return {
+        transaction: existingVerified,
+        order: data.orders.find((o) => o.id === order.id),
+        invoice: data.invoices.find((i) => i.id === (order.invoiceId || existingVerified.invoiceId)),
+      };
+    }
+
+    const now = new Date().toISOString();
+    const utr = String(payload.utrReference || order.paymentProof?.utrNumber || '').trim();
+    if (!isValidUTR(utr)) {
+      throw new Error('A valid bank or UPI transaction reference is required before approval.');
+    }
+    const dup = detectDuplicatePaymentReference(data.centralPaymentTransactions || [], { utrReference: utr });
+    if (dup) {
+      throw new Error(
+        `Transaction reference "${utr}" has already been recorded under ${dup.transactionId}. Duplicate submissions are blocked.`
+      );
+    }
+
+    const linkedInvoice = data.invoices.find((i) => i.id === order.invoiceId || i.orderId === order.id);
+    const amount = roundInr(Number(order.paymentProof?.amount || order.netPayable || 0));
+    const methodKey: CentralPaymentMethodKey =
+      payload.methodKey ||
+      (order.paymentProof?.paymentMethod === 'UPI'
+        ? 'company_bank_qr'
+        : order.paymentProof?.paymentMethod === 'Razorpay'
+        ? 'razorpay_checkout'
+        : 'bank_transfer');
+
+    const tx: CentralPaymentTransaction = {
+      id: `cptx-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      transactionId: this.nextTransactionId(),
+      entityType: 'order',
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      invoiceId: linkedInvoice?.id,
+      invoiceNumber: linkedInvoice?.invoiceNumber,
+      customerName: order.customer.fullName,
+      customerEmail: order.customer.email,
+      customerMobile: order.customer.phone,
+      paymentMethodKey: methodKey,
+      paymentMethodLabel: labelForMethod(methodKey),
+      gateway: gatewayForMethod(methodKey),
+      mode: 'live',
+      utrReference: utr,
+      screenshotUrl: order.paymentProof?.screenshotUrl,
+      amount,
+      currency: 'INR',
+      paymentDate: now.slice(0, 10),
+      submittedAt: order.paymentProof?.submittedAt || now,
+      verifiedAt: now,
+      verifiedBy: payload.verifiedBy,
+      verifiedByRole: payload.verifiedByRole,
+      paymentStatus: 'Paid',
+      verificationStatus: 'Verified',
+      refundStatus: 'None',
+      refundedAmount: 0,
+      remarks: payload.remark,
+      isAdvanceReceipt: false,
+      auditTrail: [
+        {
+          at: now,
+          actor: order.customer.fullName,
+          actorRole: 'customer',
+          action: 'PAYMENT_SUBMITTED',
+          note: `Payment proof submitted (UTR ${utr}) for ${order.orderNumber}.`,
+        },
+        {
+          at: now,
+          actor: payload.verifiedBy,
+          actorRole: payload.verifiedByRole,
+          action: 'PAYMENT_VERIFIED',
+          note: payload.remark || `Verified payment against ${order.orderNumber} and issued receipt ${this.nextReceiptNumber(false)}.`,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    // Assign the receipt number once, after the transaction is in the ledger array
+    // so it cannot collide with an existing receipt.
+    data.centralPaymentTransactions!.unshift(tx);
+    tx.receiptNumber = this.nextReceiptNumber(false);
+    tx.auditTrail[1].note =
+      payload.remark || `Verified payment against ${order.orderNumber} and issued receipt ${tx.receiptNumber}.`;
+
+    if (!order.invoiceId && linkedInvoice) {
+      order.invoiceId = linkedInvoice.id;
+      order.invoiceNumber = linkedInvoice.invoiceNumber;
+      tx.invoiceId = linkedInvoice.id;
+      tx.invoiceNumber = linkedInvoice.invoiceNumber;
+    }
+
+    this.syncLinkedEntityStatuses(tx);
+    if (tx.mode === 'live' && amount > 0) {
+      await this.bridge.recordAccountingReceipt(
+        {
+          direction: 'Received',
+          partyType: 'Customer',
+          partyName: tx.customerName,
+          invoiceId: tx.invoiceId,
+          invoiceNumber: tx.invoiceNumber,
+          orderId: tx.orderId,
+          date: tx.paymentDate,
+          amount: tx.amount,
+          paymentMode: methodKey === 'company_bank_qr' ? 'UPI' : methodKey === 'razorpay_checkout' ? 'Razorpay' : 'NEFT',
+          referenceNumber: utr,
+          notes: `Verified Payment Receipt ${tx.receiptNumber} (${tx.transactionId})`,
+        },
+        payload.verifiedBy,
+        payload.verifiedByRole
+      );
+    }
+
+    await this.bridge.persist();
+    this.emitLedgerChange('verified', tx, payload.verifiedBy);
+    return {
+      transaction: tx,
+      order: data.orders.find((o) => o.id === order.id),
+      invoice: data.invoices.find((i) => i.id === (order.invoiceId || tx.invoiceId)),
+    };
   }
 
   // --- Accounts / Super Admin Verification & Rejection ---
@@ -1292,6 +1514,37 @@ export class CentralPaymentService {
 
     this.syncLinkedEntityStatuses(tx);
 
+    // Ensure an approved order has a Tax Invoice (single source of truth) and
+    // link the verified transaction to it so the Accounts Invoice section and
+    // Customer Receipt section show the confirmed payment immediately.
+    if (tx.orderId) {
+      const ord = data.orders.find((o) => o.id === tx.orderId);
+      if (ord) {
+        let linkedInvoice = data.invoices.find(
+          (i) => i.id === ord.invoiceId || i.orderId === ord.id
+        );
+        if (!linkedInvoice && this.bridge.generateInvoiceForOrder && ord.paymentStatus === 'Approved') {
+          try {
+            const generated = await this.bridge.generateInvoiceForOrder(ord, actorName);
+            if (generated) {
+              linkedInvoice = generated;
+              ord.invoiceId = generated.id;
+              ord.invoiceNumber = generated.invoiceNumber;
+            }
+          } catch {
+            // Invoice generation must not fail a validated payment confirmation.
+          }
+        }
+        if (linkedInvoice) {
+          ord.invoiceId = ord.invoiceId || linkedInvoice.id;
+          ord.invoiceNumber = ord.invoiceNumber || linkedInvoice.invoiceNumber;
+          tx.invoiceId = tx.invoiceId || linkedInvoice.id;
+          tx.invoiceNumber = tx.invoiceNumber || linkedInvoice.invoiceNumber;
+          this.recalculateInvoice(linkedInvoice, tx, now, tx.razorpayPaymentId || tx.utrReference || tx.transactionId);
+        }
+      }
+    }
+
     // Record into Accounting ERP Ledger (live transactions only)
     if (tx.mode === 'live') {
       const ledgerMode =
@@ -1330,6 +1583,7 @@ export class CentralPaymentService {
       `Verified payment ${tx.transactionId} (₹${tx.amount}) and issued receipt ${tx.receiptNumber}.`
     );
     await this.bridge.persist();
+    this.emitLedgerChange('verified', tx, actorName);
     return tx;
   }
 
@@ -1394,6 +1648,7 @@ export class CentralPaymentService {
       `Rejected payment submission ${tx.transactionId}. Reason: ${reason}`
     );
     await this.bridge.persist();
+    this.emitLedgerChange('rejected', tx, actorName);
     return tx;
   }
 
@@ -1699,6 +1954,7 @@ export class CentralPaymentService {
       `Verified Razorpay payment ${payload.razorpayPaymentId} (${tx.mode.toUpperCase()}) of ₹${tx.amount}.`
     );
     await this.bridge.persist();
+    this.emitLedgerChange('verified', tx, 'Razorpay Gateway');
     return tx;
   }
 
@@ -1855,6 +2111,7 @@ export class CentralPaymentService {
       });
       this.syncLinkedEntityStatuses(tx);
       await this.bridge.persist();
+      this.emitLedgerChange('verified', tx, 'Razorpay QR');
       return { paid: true, status: 'Paid', transaction: tx };
     }
 
@@ -2113,6 +2370,13 @@ export class CentralPaymentService {
     });
     data.razorpayWebhookLogs = data.razorpayWebhookLogs!.slice(0, 200);
     await this.bridge.persist();
+    if (relatedTx) {
+      this.emitLedgerChange(
+        relatedTx.paymentStatus === 'Paid' ? 'verified' : relatedTx.paymentStatus === 'Failed' ? 'rejected' : 'submitted',
+        relatedTx,
+        'Razorpay Webhook'
+      );
+    }
     return { ok: true, status: 200, message: 'Webhook processed successfully.' };
   }
 
@@ -2308,6 +2572,7 @@ export class CentralPaymentService {
       `Completed refund ${refund.refundReference} of ₹${refund.refundAmount} for ${refund.transactionId}.`
     );
     await this.bridge.persist();
+    if (tx) this.emitLedgerChange('refunded', tx, actorName);
     return refund;
   }
 
