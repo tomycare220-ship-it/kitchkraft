@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -85,6 +85,10 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
   } | null>(null);
   const [generatingQr, setGeneratingQr] = useState(false);
   const [checkingQrStatus, setCheckingQrStatus] = useState(false);
+  // Dynamic QR payment status: pending (waiting for scan) | success | failed
+  const [qrStatus, setQrStatus] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle');
+  const [qrStatusNote, setQrStatusNote] = useState('');
+  const qrVerifiedRef = useRef(false);
 
   // UI feedback states
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -283,9 +287,11 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
 
   const handleGenerateDynamicQr = async () => {
     setErrorMsg('');
+    setSuccessMsg('');
     setGeneratingQr(true);
     try {
       const qr = await api.createOrderRazorpayDynamicQr(order.id);
+      qrVerifiedRef.current = false;
       setDynamicQrData({
         qrCodeId: qr.qrCodeId,
         imageUrl: qr.imageUrl,
@@ -293,6 +299,8 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
         amount: qr.amount,
         mode: qr.mode,
       });
+      setQrStatus('pending');
+      setQrStatusNote('Waiting for payment. Scan the QR with any UPI app and pay the exact amount.');
     } catch (err: any) {
       setErrorMsg(err.message || 'Razorpay Dynamic QR is currently unavailable.');
     } finally {
@@ -300,13 +308,18 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
     }
   };
 
-  const handleCheckDynamicQrStatus = async () => {
-    if (!dynamicQrData) return;
-    setCheckingQrStatus(true);
-    setErrorMsg('');
+  // `silent` is used by the auto-poller so a pending QR does not flicker the button spinner
+  // or surface an error banner on every tick.
+  const handleCheckDynamicQrStatus = useCallback(async (silent = false) => {
+    if (!dynamicQrData || qrVerifiedRef.current) return;
+    if (!silent) setCheckingQrStatus(true);
     try {
       const res = await api.checkRazorpayDynamicQrStatus(dynamicQrData.qrCodeId);
       if (res.paid) {
+        qrVerifiedRef.current = true;
+        setQrStatus('success');
+        setQrStatusNote('Payment received from Razorpay and verified. Your order is confirmed.');
+        setErrorMsg('');
         const refreshedOrders = await api.getOrders(order.customer.email).catch(() => []);
         const refreshed = refreshedOrders.find((o) => o.id === order.id);
         setSuccessMsg('Razorpay Dynamic QR payment verified! Your order is confirmed.');
@@ -317,15 +330,50 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
             orderStatus: 'Confirmed',
           }
         );
+      } else if (String(res.status).toLowerCase() === 'failed') {
+        setQrStatus('failed');
+        setQrStatusNote(
+          'Payment failed at Razorpay (e.g. insufficient balance or declined by bank). No amount was captured for this attempt — retry the payment or generate a fresh QR.'
+        );
+      } else if (String(res.status).toLowerCase() === 'expired' || String(res.status).toLowerCase() === 'closed') {
+        setQrStatus('failed');
+        setQrStatusNote(
+          'This QR has expired and can no longer be paid. Generate a new QR code to retry.'
+        );
       } else {
-        setErrorMsg(`Payment not captured yet (QR Status: ${res.status}). Please complete scan and check again.`);
+        setQrStatus('pending');
+        setQrStatusNote('Payment not received yet. Scan the QR and complete the payment in your UPI app.');
+        if (!silent) {
+          setErrorMsg(`Payment not captured yet (QR Status: ${res.status}). Please complete scan and check again.`);
+        }
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Could not check QR status.');
+      if (!silent) setErrorMsg(err.message || 'Could not check QR status.');
     } finally {
       setCheckingQrStatus(false);
     }
-  };
+  }, [dynamicQrData, order, onPaymentSubmitted]);
+
+  // Auto-poll Razorpay for QR payment confirmation (also covers the case where webhooks are slow).
+  useEffect(() => {
+    if (!dynamicQrData || qrVerifiedRef.current) return;
+    if (qrStatus === 'success' || qrStatus === 'failed') return;
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void handleCheckDynamicQrStatus(true);
+    }, 5000);
+    return () => window.clearInterval(poll);
+  }, [dynamicQrData, qrStatus, handleCheckDynamicQrStatus]);
+
+  // Switching away from Dynamic QR (or unmounting) resets the local QR view. The server-side
+  // transaction is untouched, and re-opening Dynamic QR reuses the same unexpired QR.
+  useEffect(() => {
+    if (selectedMethod !== 'razorpay_dynamic_qr') {
+      qrVerifiedRef.current = false;
+      setDynamicQrData(null);
+      setQrStatus('idle');
+      setQrStatusNote('');
+    }
+  }, [selectedMethod]);
 
   const isPaymentSubmitted =
     order.paymentStatus === 'Submitted' || order.orderStatus === 'Payment Submitted';
@@ -473,6 +521,7 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
                       onClick={() => {
                         setSelectedMethod(method.key);
                         setErrorMsg('');
+                        setSuccessMsg('');
                       }}
                       className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                         active
@@ -740,17 +789,78 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
                         <div className="text-slate-500">
                           Expires at: {new Date(dynamicQrData.closeByIso).toLocaleTimeString('en-IN')}
                         </div>
-                        <button
-                          type="button"
-                          disabled={checkingQrStatus}
-                          onClick={handleCheckDynamicQrStatus}
-                          className="px-4 py-2 bg-[#07834B] hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          data-testid="razorpay-qr-status"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold ${
+                            qrStatus === 'success'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : qrStatus === 'failed'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 ${checkingQrStatus ? 'animate-spin' : ''}`} />
+                          {qrStatus === 'success' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : qrStatus === 'failed' ? (
+                            <AlertCircle className="w-3.5 h-3.5" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5" />
+                          )}
                           <span>
-                            {checkingQrStatus ? 'Checking with Razorpay...' : 'Verify Payment Status'}
+                            Payment Status:{' '}
+                            {qrStatus === 'success'
+                              ? 'Successful'
+                              : qrStatus === 'failed'
+                              ? 'Failed'
+                              : 'Pending'}
                           </span>
-                        </button>
+                        </div>
+                        {qrStatusNote && (
+                          <div
+                            className={`text-[11px] leading-relaxed ${
+                              qrStatus === 'success'
+                                ? 'text-emerald-700'
+                                : qrStatus === 'failed'
+                                ? 'text-rose-700'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {qrStatusNote}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {qrStatus !== 'success' && (
+                            <button
+                              type="button"
+                              disabled={checkingQrStatus || qrStatus === 'failed'}
+                              onClick={() => void handleCheckDynamicQrStatus(false)}
+                              className="px-4 py-2 bg-[#07834B] hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${checkingQrStatus ? 'animate-spin' : ''}`} />
+                              <span>
+                                {checkingQrStatus ? 'Checking with Razorpay...' : 'Verify Payment Status'}
+                              </span>
+                            </button>
+                          )}
+                          {qrStatus === 'failed' && (
+                            <button
+                              type="button"
+                              disabled={generatingQr}
+                              onClick={() => {
+                                setDynamicQrData(null);
+                                setQrStatus('idle');
+                                setQrStatusNote('');
+                                setErrorMsg('');
+                              }}
+                              className="px-4 py-2 bg-[#0B2D5C] hover:bg-blue-950 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>Generate New QR</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}

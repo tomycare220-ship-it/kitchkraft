@@ -4519,6 +4519,8 @@ export interface CentralPaymentTransaction {
   razorpayPaymentId?: string;
   razorpaySignatureVerified?: boolean;
   razorpayQrCodeId?: string;
+  razorpayQrImageUrl?: string;
+  razorpayQrCloseBy?: string;
   razorpayPaymentLinkId?: string;
   razorpayPaymentLinkUrl?: string;
   utrReference?: string;

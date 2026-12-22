@@ -1981,6 +1981,37 @@ export class CentralPaymentService {
     });
     if (!amountCheck.valid) throw new Error(amountCheck.error);
 
+    // One active QR per order: if an unpaid, unexpired Dynamic QR already exists for this
+    // order and exact amount, reuse it instead of generating duplicates on every click.
+    const existingData = this.bridge.getData();
+    const nowMs = Date.now();
+    const reusable = (existingData.centralPaymentTransactions || []).find((t) => {
+      if (t.paymentMethodKey !== 'razorpay_dynamic_qr') return false;
+      if (!t.razorpayQrCodeId) return false;
+      if (t.paymentStatus !== 'Unpaid') return false; // Paid / Failed / Cancelled QR is never reused
+      if (Math.abs(t.amount - amountCheck.payableAmount) > 0.005) return false;
+      const sameEntity =
+        (payload.entityType === 'order' && t.orderId === target.order?.id) ||
+        (payload.entityType === 'invoice' && t.invoiceId === target.invoice?.id) ||
+        (payload.entityType === 'quotation' && t.quotationId === target.quotation?.id);
+      if (!sameEntity) return false;
+      // Reuse only while the QR is still valid at Razorpay (with a 60s safety margin).
+      const closeMs = Date.parse(t.razorpayQrCloseBy || '');
+      if (Number.isFinite(closeMs)) return closeMs - nowMs > 60 * 1000;
+      const createdMs = Date.parse(t.createdAt || '');
+      return Number.isFinite(createdMs) && nowMs - createdMs < 25 * 60 * 1000;
+    });
+    if (reusable && reusable.razorpayQrImageUrl && reusable.razorpayQrCloseBy) {
+      return {
+        transaction: reusable,
+        qrCodeId: reusable.razorpayQrCodeId!,
+        imageUrl: reusable.razorpayQrImageUrl,
+        closeByIso: reusable.razorpayQrCloseBy,
+        amount: reusable.amount,
+        mode: reusable.mode,
+      };
+    }
+
     const closeByEpoch = Math.floor(Date.now() / 1000) + 30 * 60; // 30 minutes
     const txNumber = this.nextTransactionId();
 
@@ -2027,6 +2058,8 @@ export class CentralPaymentService {
       gateway: 'Razorpay',
       mode: rzp.mode,
       razorpayQrCodeId: qrRes.qr.id,
+      razorpayQrImageUrl: qrRes.qr.image_url,
+      razorpayQrCloseBy: new Date(closeByEpoch * 1000).toISOString(),
       amount: amountCheck.payableAmount,
       currency: 'INR',
       paymentDate: now.slice(0, 10),
@@ -2090,32 +2123,114 @@ export class CentralPaymentService {
     if (!res.ok) throw new Error(res.error || 'Could not query Razorpay QR status.');
 
     const captured = (res.payments || []).find(
-      (p: any) => p.status === 'captured' && p.currency === 'INR'
+      (p: any) =>
+        p.status === 'captured' &&
+        p.currency === 'INR' &&
+        Math.abs(Number(p.amount || 0) - Math.round(tx.amount * 100)) <= 1
     );
     if (captured) {
+      await this.settleQrTransaction(tx, String(captured.id), 'Razorpay Dynamic QR (Verified)');
+      return { paid: true, status: 'Paid', transaction: tx };
+    }
+
+    const failedPayment = (res.payments || []).find((p: any) => p.status === 'failed');
+    if (failedPayment) {
+      return { paid: false, status: 'failed', transaction: tx };
+    }
+
+    const qrStatus = String(res.qr?.status || '').toLowerCase();
+    if (qrStatus === 'closed' || qrStatus === 'expired') {
+      // The QR can no longer be paid (e.g. expired or closed after its single payment).
+      // Mark the attempt Failed with an explicit reason so the customer gets a clear retry path.
       const now = new Date().toISOString();
-      tx.razorpayPaymentId = captured.id;
-      tx.paymentStatus = 'Paid';
-      tx.verificationStatus = 'Verified';
-      tx.verifiedBy = 'Razorpay Dynamic QR (Verified)';
-      tx.verifiedByRole = 'system';
-      tx.verifiedAt = now;
-      tx.receiptNumber = tx.receiptNumber || this.nextReceiptNumber(tx.isAdvanceReceipt);
+      tx.paymentStatus = 'Failed';
+      tx.verificationStatus = 'Rejected';
+      tx.rejectionReason = `Razorpay Dynamic QR ${qrStatus} without a captured payment.`;
       tx.updatedAt = now;
       tx.auditTrail.push({
         at: now,
         actor: 'Razorpay QR Verification',
         actorRole: 'system',
-        action: 'RAZORPAY_QR_PAID',
-        note: `Confirmed Dynamic QR payment ${captured.id} via Razorpay API.`,
+        action: 'RAZORPAY_QR_EXPIRED',
+        note: `QR ${qrCodeId} ${qrStatus} with no captured payment. Customer must generate a new QR.`,
       });
-      this.syncLinkedEntityStatuses(tx);
       await this.bridge.persist();
-      this.emitLedgerChange('verified', tx, 'Razorpay QR');
-      return { paid: true, status: 'Paid', transaction: tx };
+      return { paid: false, status: 'expired', transaction: tx };
     }
 
-    return { paid: false, status: res.qr?.status || 'active', transaction: tx };
+    return { paid: false, status: qrStatus || 'active', transaction: tx };
+  }
+
+  /**
+   * Mark a Dynamic QR transaction as Paid from a captured payment. Shared by the status poller
+   * and the webhook handler so both paths apply the exact same duplicate-payment guard,
+   * order sync, accounting receipt and audit trail.
+   */
+  private async settleQrTransaction(
+    tx: CentralPaymentTransaction,
+    capturedPaymentId: string | undefined,
+    verifiedBy: string
+  ): Promise<void> {
+    const data = this.bridge.getData();
+    const now = new Date().toISOString();
+    if (capturedPaymentId) {
+      // Duplicate-payment guard: never credit the same Razorpay payment to two transactions.
+      const dup = detectDuplicatePaymentReference(
+        (data.centralPaymentTransactions || []).filter((t) => t.id !== tx.id),
+        { razorpayPaymentId: capturedPaymentId }
+      );
+      if (dup) {
+        throw new Error(
+          `Razorpay payment ${capturedPaymentId} is already recorded on transaction ${dup.transactionId}. Duplicate payment blocked.`
+        );
+      }
+      tx.razorpayPaymentId = capturedPaymentId;
+    }
+    tx.razorpaySignatureVerified = true;
+    tx.paymentStatus = 'Paid';
+    tx.verificationStatus = 'Verified';
+    tx.verifiedBy = verifiedBy;
+    tx.verifiedByRole = 'system';
+    tx.verifiedAt = now;
+    tx.receiptNumber = tx.receiptNumber || this.nextReceiptNumber(tx.isAdvanceReceipt);
+    tx.updatedAt = now;
+    tx.auditTrail.push({
+      at: now,
+      actor: 'Razorpay QR Verification',
+      actorRole: 'system',
+      action: 'RAZORPAY_QR_PAID',
+      note: `Confirmed Dynamic QR payment ${capturedPaymentId || tx.razorpayQrCodeId}.`,
+    });
+    this.syncLinkedEntityStatuses(tx);
+    if (tx.mode === 'live') {
+      await this.bridge.recordAccountingReceipt(
+        {
+          direction: 'Received',
+          partyType: 'Customer',
+          partyName: tx.customerName,
+          invoiceId: tx.invoiceId,
+          invoiceNumber: tx.invoiceNumber,
+          orderId: tx.orderId,
+          date: tx.paymentDate,
+          amount: tx.amount,
+          paymentMode: 'Razorpay',
+          referenceNumber: capturedPaymentId || tx.transactionId,
+          notes: `Razorpay Dynamic QR Payment ${tx.receiptNumber} (${tx.transactionId})`,
+        },
+        'Razorpay QR',
+        'system'
+      );
+    }
+    await this.bridge.addAuditLog(
+      tx.customerName,
+      'customer',
+      'RAZORPAY_QR_PAYMENT_CAPTURED',
+      'CentralPaymentTransaction',
+      tx.transactionId,
+      `Verified Razorpay Dynamic QR payment ${capturedPaymentId || tx.razorpayQrCodeId} (${tx.mode.toUpperCase()}) of ₹${tx.amount}.`
+    );
+    await this.bridge.persist();
+    this.emitLedgerChange('verified', tx, 'Razorpay QR');
   }
 
   public async createPaymentLinkForEntity(
@@ -2301,41 +2416,150 @@ export class CentralPaymentService {
     cfg.razorpay.lastWebhookReceivedAt = now;
 
     const paymentEntity = params.parsedBody?.payload?.payment?.entity;
+    const qrCodeEntity = params.parsedBody?.payload?.qr_code?.entity;
     const rzpOrderId = paymentEntity?.order_id;
     const rzpPaymentId = paymentEntity?.id;
-    const amountInr = paymentEntity?.amount ? roundInr(Number(paymentEntity.amount) / 100) : undefined;
+    // Razorpay attaches the Dynamic QR id to a payment either as `payment.qr_code_id` or inside
+    // `payment.notes` (key varies: qr_code_id / qrCodeId / qr_code — all contain "qr").
+    const paymentNotes = paymentEntity?.notes && typeof paymentEntity.notes === 'object' ? paymentEntity.notes : {};
+    const qrIdFromNotes = Object.entries(paymentNotes).find(([k, v]) => /qr/i.test(k) && typeof v === 'string' && v.trim());
+    const rzpQrCodeId =
+      qrCodeEntity?.id || paymentEntity?.qr_code_id || (qrIdFromNotes ? String(qrIdFromNotes[1]).trim() : undefined);
+    const amountInr = paymentEntity?.amount
+      ? roundInr(Number(paymentEntity.amount) / 100)
+      : qrCodeEntity?.payment_amount
+      ? roundInr(Number(qrCodeEntity.payment_amount) / 100)
+      : undefined;
 
     let relatedTx: CentralPaymentTransaction | undefined;
-    if (rzpOrderId || rzpPaymentId) {
+    if (rzpOrderId || rzpPaymentId || rzpQrCodeId) {
       relatedTx = (data.centralPaymentTransactions || []).find(
         (t) =>
+          (rzpQrCodeId && t.razorpayQrCodeId === rzpQrCodeId) ||
           (rzpOrderId && t.razorpayOrderId === rzpOrderId) ||
           (rzpPaymentId && t.razorpayPaymentId === rzpPaymentId)
       );
     }
+    // A QR-code payment can arrive as qr_code.credited (no payment.entity) or payment.captured
+    // (payment.entity with notes.qr_code_id). Prefer the QR transaction when the QR matches.
+    if (rzpQrCodeId) {
+      const qrTx = (data.centralPaymentTransactions || []).find((t) => t.razorpayQrCodeId === rzpQrCodeId);
+      if (qrTx) relatedTx = qrTx;
+    }
 
-    if (relatedTx && (eventType === 'payment.captured' || eventType === 'order.paid')) {
+    const isQrCreditEvent = eventType === 'qr_code.credited';
+    const isPaidEvent = eventType === 'payment.captured' || eventType === 'order.paid' || isQrCreditEvent;
+
+    if (relatedTx && isPaidEvent) {
       const currencyOk = !paymentEntity?.currency || paymentEntity.currency === 'INR';
       const amountOk = amountInr === undefined || Math.abs(amountInr - relatedTx.amount) <= 0.05;
-      if (currencyOk && amountOk && relatedTx.paymentStatus !== 'Paid') {
-        relatedTx.razorpayPaymentId = rzpPaymentId || relatedTx.razorpayPaymentId;
-        relatedTx.razorpaySignatureVerified = true;
-        relatedTx.paymentStatus = 'Paid';
-        relatedTx.verificationStatus = 'Verified';
-        relatedTx.verifiedBy = 'Razorpay Webhook (Verified)';
-        relatedTx.verifiedByRole = 'system';
-        relatedTx.verifiedAt = now;
-        relatedTx.receiptNumber =
-          relatedTx.receiptNumber || this.nextReceiptNumber(relatedTx.isAdvanceReceipt);
-        relatedTx.updatedAt = now;
+      // `qr_code.credited` must carry a numeric payment_amount — never trust a missing amount.
+      const amountMissing = amountInr === undefined && isQrCreditEvent;
+
+      // A QR-code payment is first credited via `qr_code.credited` (no payment id) and then
+      // `payment.captured` arrives for the SAME QR + SAME amount. Both events are idempotent:
+      // the transaction is already Paid, so the second event is acknowledged without a second update.
+      if (relatedTx.paymentStatus === 'Paid') {
+        data.razorpayWebhookLogs!.unshift({
+          id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          eventId,
+          eventType,
+          mode: cfg.razorpay.mode,
+          signatureValid: true,
+          processed: true,
+          duplicateIgnored: true,
+          relatedTransactionId: relatedTx.transactionId,
+          razorpayOrderId: rzpOrderId,
+          razorpayPaymentId: rzpPaymentId,
+          amountInr,
+          errorMessage: `Transaction ${relatedTx.transactionId} is already settled (${relatedTx.razorpayPaymentId || 'QR credited'}); no duplicate update applied.`,
+          receivedAt: now,
+        });
+        data.razorpayWebhookLogs = data.razorpayWebhookLogs!.slice(0, 200);
+        await this.bridge.persist();
+        return { ok: true, status: 200, message: 'Transaction already settled; duplicate webhook safely ignored.' };
+      }
+
+      if (currencyOk && amountOk && !amountMissing) {
+        // Duplicate-payment guard: the same Razorpay payment must never be credited to two transactions.
+        if (rzpPaymentId) {
+          const dup = detectDuplicatePaymentReference(
+            (data.centralPaymentTransactions || []).filter((t) => t.id !== relatedTx!.id),
+            { razorpayPaymentId: rzpPaymentId }
+          );
+          if (dup) {
+            data.razorpayWebhookLogs!.unshift({
+              id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+              eventId,
+              eventType,
+              mode: cfg.razorpay.mode,
+              signatureValid: true,
+              processed: true,
+              duplicateIgnored: true,
+              relatedTransactionId: relatedTx.transactionId,
+              razorpayOrderId: rzpOrderId,
+              razorpayPaymentId: rzpPaymentId,
+              amountInr,
+              errorMessage: `Duplicate Razorpay payment ${rzpPaymentId} already linked to ${dup.transactionId} — ignored.`,
+              receivedAt: now,
+            });
+            data.razorpayWebhookLogs = data.razorpayWebhookLogs!.slice(0, 200);
+            await this.bridge.persist();
+            return { ok: true, status: 200, message: 'Duplicate Razorpay payment safely ignored.' };
+          }
+        }
+        try {
+          await this.settleQrTransaction(
+            relatedTx,
+            rzpPaymentId,
+            isQrCreditEvent ? 'Razorpay Dynamic QR Webhook (Verified)' : 'Razorpay Webhook (Verified)'
+          );
+        } catch (err: any) {
+          data.razorpayWebhookLogs!.unshift({
+            id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            eventId,
+            eventType,
+            mode: cfg.razorpay.mode,
+            signatureValid: true,
+            processed: false,
+            duplicateIgnored: false,
+            relatedTransactionId: relatedTx.transactionId,
+            razorpayOrderId: rzpOrderId,
+            razorpayPaymentId: rzpPaymentId,
+            amountInr,
+            errorMessage: err?.message || 'Payment could not be settled.',
+            receivedAt: now,
+          });
+          data.razorpayWebhookLogs = data.razorpayWebhookLogs!.slice(0, 200);
+          await this.bridge.persist();
+          return { ok: true, status: 200, message: 'Duplicate Razorpay payment safely ignored.' };
+        }
         relatedTx.auditTrail.push({
           at: now,
           actor: 'Razorpay Webhook',
           actorRole: 'system',
-          action: 'WEBHOOK_PAYMENT_CAPTURED',
-          note: `Webhook ${eventType} (${eventId}) confirmed payment ${rzpPaymentId}.`,
+          action: 'WEBHOOK_PAYMENT_CONFIRMED',
+          note: `Webhook ${eventType} (${eventId}) confirmed transaction ${relatedTx.transactionId}.`,
         });
-        this.syncLinkedEntityStatuses(relatedTx);
+      } else {
+        data.razorpayWebhookLogs!.unshift({
+          id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          eventId,
+          eventType,
+          mode: cfg.razorpay.mode,
+          signatureValid: true,
+          processed: false,
+          duplicateIgnored: false,
+          relatedTransactionId: relatedTx.transactionId,
+          razorpayOrderId: rzpOrderId,
+          razorpayPaymentId: rzpPaymentId,
+          amountInr,
+          errorMessage: `Amount/currency mismatch: expected ₹${relatedTx.amount} INR, got ₹${amountInr ?? '?'} ${paymentEntity?.currency || 'INR'}. Order NOT marked paid.`,
+          receivedAt: now,
+        });
+        data.razorpayWebhookLogs = data.razorpayWebhookLogs!.slice(0, 200);
+        await this.bridge.persist();
+        return { ok: true, status: 200, message: 'Amount/currency mismatch recorded; order not marked paid.' };
       }
     } else if (relatedTx && eventType === 'payment.failed') {
       if (relatedTx.paymentStatus !== 'Paid') {

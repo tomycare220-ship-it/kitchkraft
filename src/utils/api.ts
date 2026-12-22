@@ -3602,6 +3602,35 @@ export const api = {
     return data;
   },
 
+  async createDocumentRazorpayDynamicQr(
+    docType: 'invoice' | 'quotation',
+    docId: string,
+    requestedAmount?: number
+  ): Promise<{
+    transaction: CentralPaymentTransaction;
+    qrCodeId: string;
+    imageUrl: string;
+    closeByIso: string;
+    amount: number;
+    mode: CentralPaymentMode;
+  }> {
+    const res = await fetch(
+      `/api/payments/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/razorpay-qr`,
+      {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(
+          requestedAmount !== undefined && Number.isFinite(requestedAmount)
+            ? { requestedAmount }
+            : {}
+        ),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not generate Razorpay Dynamic QR');
+    return data;
+  },
+
   async checkRazorpayDynamicQrStatus(qrCodeId: string): Promise<{
     paid: boolean;
     status: string;
