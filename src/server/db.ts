@@ -948,11 +948,69 @@ class PersistentDatabase {
     };
   }
 
+  /**
+   * Operator-controlled production DB restore. Set ONE of these env vars on the host
+   * (e.g. Render dashboard) to restore a preserved DB snapshot without shell access:
+   *   KITCHKRAFT_DB_RESTORE_B64  - base64 of the DB JSON
+   *   KITCHKRAFT_DB_RESTORE_FILE - absolute path to a DB JSON file on the host
+   *
+   * Safety: only applied when the current DB is missing OR still looks like a fresh default
+   * seed (<= 2 orders and <= 1 customer). A DB that already holds real customer/order data is
+   * NEVER overwritten. The restored snapshot is validated as JSON before writing.
+   */
+  private applyOperatorDbRestore(): void {
+    const b64 = (process.env.KITCHKRAFT_DB_RESTORE_B64 || '').trim();
+    const file = (process.env.KITCHKRAFT_DB_RESTORE_FILE || '').trim();
+    if (!b64 && !file) return;
+
+    // Safety check: never overwrite a DB that already has real data.
+    if (fs.existsSync(DB_FILE)) {
+      try {
+        const current = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+        const orderCount = Array.isArray(current.orders) ? current.orders.length : 0;
+        const customerCount = Array.isArray(current.customers) ? current.customers.length : 0;
+        if (orderCount > 2 || customerCount > 1) {
+          console.warn('[DB] Operator restore skipped: current DB already contains live data.');
+          return;
+        }
+      } catch {
+        // Unparseable current DB: allow the restore to proceed (it is a repair).
+      }
+    }
+
+    let raw = '';
+    try {
+      raw = b64 ? Buffer.from(b64, 'base64').toString('utf-8') : fs.readFileSync(file, 'utf-8');
+    } catch (err) {
+      console.error('[DB] Operator restore failed to read snapshot:', err);
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed.orders) || !Array.isArray(parsed.employees)) {
+        console.error('[DB] Operator restore skipped: snapshot is not a valid KitchKraft DB.');
+        return;
+      }
+      if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(DB_FILE, raw, 'utf-8');
+      console.log(
+        `[DB] Operator restore applied: orders=${parsed.orders.length} customers=${
+          Array.isArray(parsed.customers) ? parsed.customers.length : 0
+        } employees=${parsed.employees.length}`
+      );
+    } catch (err) {
+      console.error('[DB] Operator restore skipped: snapshot is not valid JSON.', err);
+    }
+  }
+
   public async init(): Promise<void> {
     if (this.isLoaded) return;
     // Validate production secrets before touching persistent data. Missing configuration must
     // never fall through the recovery path and seed known development credentials in production.
     getSeedEmployeePasswords();
+    // Optional operator restore (no-op unless KITCHKRAFT_DB_RESTORE_* is set).
+    this.applyOperatorDbRestore();
     // Safety snapshot of the existing DB before any boot-time migration/persist, so a bad
     // startup can never destroy live data. Best-effort: never blocks startup on IO errors.
     if (fs.existsSync(DB_FILE)) {
