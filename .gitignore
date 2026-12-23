@@ -7,6 +7,26 @@ coverage/
 .env*
 !.env.example
 
-# Live runtime database (contains customer/order data) - never commit
+# ---------------------------------------------------------------------------
+# SECURITY: Sensitive runtime data - NEVER commit to Git
+# ---------------------------------------------------------------------------
+# Live database (customers, orders, payment configs, password hashes, sessions)
 /data/kitchkraft_db.json
+/data/kitchkraft_db.json.tmp.*
+/data/backups/
 backups/
+
+# Environment files (secrets, credentials, API keys)
+.env
+.env.*
+.env.local
+.env.production
+
+# Credential / key material
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+serviceAccount*.json
+*credentials*.json

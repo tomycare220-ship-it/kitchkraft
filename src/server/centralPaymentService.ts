@@ -1682,6 +1682,35 @@ export class CentralPaymentService {
     return tx;
   }
 
+  /**
+   * Live-mode safety gate. Real Razorpay charges are ONLY permitted when ALL of the following hold:
+   *  1. The configured Key ID is a real live key (rzp_live_...).
+   *  2. A Key Secret is configured.
+   *  3. The connection has been verified in live mode (liveVerified === true).
+   *  4. The operator has explicitly opted in to LIVE charging via PAYMENT_LIVE_MODE_ENABLED=true.
+   * Without all four, the gateway stays in TEST mode and real money can never be captured.
+   * Never logs or returns any secret value.
+   */
+  private assertLiveModeReady(cfg: CentralPaymentSettings, resolved: RazorpayResolvedCredentials): void {
+    if (cfg.razorpay.mode !== 'live') return;
+    const keyCheck = validateRazorpayKeyModeMatch(resolved.keyId, 'live');
+    if (!keyCheck.valid || !resolved.keySecret) {
+      throw new Error(
+        'LIVE Razorpay payments are blocked: valid live credentials (rzp_live_ Key ID + Key Secret) are not configured. The gateway stays in TEST mode.'
+      );
+    }
+    if (!cfg.razorpay.liveVerified) {
+      throw new Error(
+        'LIVE Razorpay payments are blocked: live credentials have not been verified. Run Test Connection successfully before enabling LIVE charging.'
+      );
+    }
+    if (String(process.env.PAYMENT_LIVE_MODE_ENABLED || '').trim().toLowerCase() !== 'true') {
+      throw new Error(
+        'LIVE Razorpay payments are blocked: LIVE charging is disabled by default. Set PAYMENT_LIVE_MODE_ENABLED=true only after live credentials are configured and verified.'
+      );
+    }
+  }
+
   // --- Razorpay Checkout / Dynamic QR / Payment Link ---
   private requireActiveRazorpay(requiredMethod: CentralPaymentMethodKey): {
     keyId: string;
@@ -1706,6 +1735,8 @@ export class CentralPaymentService {
     if (!modeCheck.valid) {
       throw new Error(modeCheck.error);
     }
+    // Hard server-side gate: cannot charge real money unless live mode is fully & explicitly enabled.
+    this.assertLiveModeReady(cfg, resolved);
     return {
       keyId: resolved.keyId,
       keySecret: resolved.keySecret,
@@ -2917,5 +2948,37 @@ export class CentralPaymentService {
   public listWebhookLogs(): RazorpayWebhookEventLog[] {
     this.ensureInitialized();
     return [...(this.bridge.getData().razorpayWebhookLogs || [])];
+  }
+
+  /**
+   * Startup safety reconciliation for Razorpay mode.
+   *
+   * The gateway must remain in TEST mode until valid LIVE credentials are configured AND
+   * explicitly acknowledged. On every boot we verify the persisted mode: if the DB claims
+   * `live` but the environment has not confirmed LIVE readiness, we demote the mode back to
+   * `test` (without deleting any stored credentials). This guarantees a stale or accidental
+   * live flag can never capture real money.
+   *
+   * Returns true when the mode was changed, so callers can persist the sanitized state.
+   */
+  public reconcileRazorpayModeOnStartup(): boolean {
+    const cfg = this.ensureInitialized();
+    if (cfg.razorpay.mode !== 'live') return false;
+
+    const resolved = this.resolveRazorpayCredentials();
+    const keyCheck = validateRazorpayKeyModeMatch(resolved.keyId, 'live');
+    const envLiveOptIn =
+      String(process.env.PAYMENT_LIVE_MODE_ENABLED || '').trim().toLowerCase() === 'true';
+    const liveReady =
+      envLiveOptIn && keyCheck.valid && Boolean(resolved.keySecret) && Boolean(cfg.razorpay.liveVerified);
+    if (liveReady) return false;
+
+    // Demote to TEST mode without touching the stored (encrypted) credentials.
+    cfg.razorpay.mode = 'test';
+    cfg.razorpay.updatedAt = new Date().toISOString();
+    cfg.razorpay.updatedBy = 'System';
+    cfg.razorpay.lastConnectionMessage =
+      'Gateway forced to TEST mode on startup: LIVE charging is not enabled (set PAYMENT_LIVE_MODE_ENABLED=true after verifying live credentials).';
+    return true;
   }
 }

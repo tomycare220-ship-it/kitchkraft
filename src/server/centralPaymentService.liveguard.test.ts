@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CentralPaymentDbBridge, CentralPaymentService } from './centralPaymentService';
+import { encryptPaymentSecret } from './paymentCrypto';
+import { DEFAULT_PAYMENT_METHODS, buildDefaultCentralPaymentSettings, buildDefaultRazorpayStoredConfig } from '../utils/centralPayment';
+import type { Order } from '../types';
+
+const LIVE_KEY_ID = 'rzp_live_guardtestkey1234';
+const LIVE_KEY_SECRET = 'live_key_secret_1234567890';
+const TEST_KEY_ID = 'rzp_test_guardtestkey1234';
+const TEST_KEY_SECRET = 'test_key_secret_1234567890';
+
+function buildOrder(): Order {
+  return {
+    id: 'order-1',
+    orderNumber: 'KK-ORD-0001',
+    customer: {
+      fullName: 'Test Buyer',
+      email: 'test@example.com',
+      phone: '9876543210',
+      street: '1 Test Industrial Road',
+      city: 'Mumbai',
+      state: 'Maharashtra',
+      pinCode: '400001',
+    },
+    items: [],
+    subtotal: 1000,
+    netPayable: 1000,
+    paymentStatus: 'Unpaid',
+    orderStatus: 'Pending Payment',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  } as unknown as Order;
+}
+
+function buildHarness(opts: { mode: string; keyId: string; keySecret: string; liveVerified?: boolean }) {
+  const order = buildOrder();
+  const settings = buildDefaultCentralPaymentSettings({} as any);
+  const razorpay = buildDefaultRazorpayStoredConfig();
+  razorpay.mode = opts.mode as any;
+  razorpay.enabled = true;
+  razorpay.keyIdEncrypted = encryptPaymentSecret(opts.keyId);
+  razorpay.keySecretEncrypted = encryptPaymentSecret(opts.keySecret);
+  razorpay.webhookSecretEncrypted = encryptPaymentSecret('whsec_guard');
+  razorpay.liveVerified = Boolean(opts.liveVerified);
+  razorpay.lastConnectionStatus = 'connected';
+  const methods = DEFAULT_PAYMENT_METHODS.map((m) => ({ ...m, enabled: m.key === 'razorpay_checkout' }));
+  const data: any = {
+    settings: settings as any,
+    orders: [order],
+    invoices: [],
+    quotations: [],
+    bankAccounts: [],
+    centralPaymentSettings: { ...settings, razorpay, methods },
+    centralPaymentTransactions: [],
+    centralPaymentRefunds: [],
+    razorpayWebhookLogs: [],
+    centralPaymentSeq: 0,
+    centralRefundSeq: 0,
+  };
+  let persists = 0;
+  const bridge: CentralPaymentDbBridge = {
+    getData: () => data,
+    persist: async () => {
+      persists += 1;
+    },
+    addAuditLog: async () => ({}),
+    recordAccountingReceipt: async () => ({}),
+  };
+  const service = new CentralPaymentService(bridge);
+  return { service, data, order, getPersists: () => persists };
+}
+
+test('Live guard: live mode without PAYMENT_LIVE_MODE_ENABLED blocks payment creation', async () => {
+  const prev = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+  try {
+    const h = buildHarness({ mode: 'live', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: true });
+    await assert.rejects(
+      () =>
+        h.service.createRazorpayOrderForEntity({
+          entityType: 'order',
+          entityId: 'order-1',
+        }),
+      /LIVE Razorpay payments are blocked/i
+    );
+  } finally {
+    if (prev === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prev;
+  }
+});
+
+test('Live guard: live mode blocks when credentials are not verified even with env opt-in', async () => {
+  const prev = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  process.env.PAYMENT_LIVE_MODE_ENABLED = 'true';
+  try {
+    const h = buildHarness({ mode: 'live', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: false });
+    await assert.rejects(
+      () =>
+        h.service.createRazorpayOrderForEntity({
+          entityType: 'order',
+          entityId: 'order-1',
+        }),
+      /LIVE Razorpay payments are blocked/i
+    );
+  } finally {
+    if (prev === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prev;
+  }
+});
+
+test('Live guard: startup reconcile demotes DB live mode to test without PAYMENT_LIVE_MODE_ENABLED', () => {
+  const prev = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+  try {
+    const h = buildHarness({ mode: 'live', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: true });
+    const changed = h.service.reconcileRazorpayModeOnStartup();
+    assert.equal(changed, true);
+    assert.equal(h.data.centralPaymentSettings.razorpay.mode, 'test');
+    // Credentials are preserved (not deleted) by the demotion.
+    assert.ok(h.data.centralPaymentSettings.razorpay.keyIdEncrypted.length > 0);
+    assert.ok(h.data.centralPaymentSettings.razorpay.keySecretEncrypted.length > 0);
+  } finally {
+    if (prev === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prev;
+  }
+});
+
+test('Live guard: test-mode payments are unaffected by the live guard', async () => {
+  const prev = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+  try {
+    const h = buildHarness({ mode: 'test', keyId: TEST_KEY_ID, keySecret: TEST_KEY_SECRET });
+    // Test mode must NOT throw the live-guard error. It may still fail later on network,
+    // but the guard error message must not appear.
+    let guardError = false;
+    try {
+      await h.service.createRazorpayOrderForEntity({ entityType: 'order', entityId: 'order-1' });
+    } catch (err: any) {
+      if (/LIVE Razorpay payments are blocked/i.test(String(err?.message || ''))) guardError = true;
+    }
+    assert.equal(guardError, false);
+  } finally {
+    if (prev === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prev;
+  }
+});

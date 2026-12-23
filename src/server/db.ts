@@ -1226,6 +1226,7 @@ class PersistentDatabase {
         this.migrateInquiryEmailRecipient();
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
+        this.centralPayments.reconcileRazorpayModeOnStartup();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
         await this.cinematicVideos.ensureInitialized();
         await this.persist();
@@ -1234,6 +1235,7 @@ class PersistentDatabase {
         this.migrateInquiryEmailRecipient();
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
+        this.centralPayments.reconcileRazorpayModeOnStartup();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
         await this.cinematicVideos.ensureInitialized();
         await this.persist();
