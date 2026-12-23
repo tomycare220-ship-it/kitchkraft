@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Live runtime database (contains customer/order data) - never commit
+/data/kitchkraft_db.json
+backups/
