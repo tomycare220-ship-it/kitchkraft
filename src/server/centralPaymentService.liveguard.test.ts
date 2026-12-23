@@ -145,3 +145,84 @@ test('Live guard: test-mode payments are unaffected by the live guard', async ()
     else process.env.PAYMENT_LIVE_MODE_ENABLED = prev;
   }
 });
+
+test('Live guard: env LIVE credentials + PAYMENT_LIVE_MODE_ENABLED=true promote DB mode to live', () => {
+  const prevOptIn = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  process.env.PAYMENT_LIVE_MODE_ENABLED = 'true';
+  process.env.RAZORPAY_KEY_ID = LIVE_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = LIVE_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_env_live';
+  try {
+    // DB starts in test mode with (older) DB-encrypted test creds.
+    const h = buildHarness({ mode: 'test', keyId: TEST_KEY_ID, keySecret: TEST_KEY_SECRET });
+    const changed = h.service.reconcileRazorpayModeOnStartup();
+    assert.equal(changed, true);
+    assert.equal(h.data.centralPaymentSettings.razorpay.mode, 'live');
+    assert.equal(h.data.centralPaymentSettings.razorpay.liveVerified, true);
+  } finally {
+    if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+  }
+});
+
+test('Live guard: env credentials are preferred over DB-encrypted credentials when env pair is complete', () => {
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  process.env.RAZORPAY_KEY_ID = LIVE_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = LIVE_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_env_live';
+  try {
+    const h = buildHarness({ mode: 'test', keyId: TEST_KEY_ID, keySecret: TEST_KEY_SECRET });
+    // getAdminBundle exposes the masked key + source only (never the secret).
+    const bundle = h.service.getAdminBundle(true);
+    assert.equal(bundle.razorpay?.keySource, 'environment');
+    assert.equal(bundle.razorpay?.maskedKeyId.startsWith('rzp_live_'), true);
+    assert.equal(bundle.razorpay?.hasKeySecret, true);
+  } finally {
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+  }
+});
+
+test('Live guard: env LIVE credential pair alone (Render env vars) promotes to live without extra opt-in', () => {
+  const prevOptIn = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+  process.env.RAZORPAY_KEY_ID = LIVE_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = LIVE_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_env_live';
+  try {
+    const h = buildHarness({ mode: 'test', keyId: TEST_KEY_ID, keySecret: TEST_KEY_SECRET });
+    const bundleBefore = h.service.getAdminBundle(true);
+    assert.equal(bundleBefore.razorpay?.keySource, 'environment');
+    const changed = h.service.reconcileRazorpayModeOnStartup();
+    assert.equal(changed, true);
+    assert.equal(h.data.centralPaymentSettings.razorpay.mode, 'live');
+    assert.equal(h.data.centralPaymentSettings.razorpay.liveVerified, true);
+  } finally {
+    if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+  }
+});

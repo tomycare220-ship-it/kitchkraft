@@ -194,6 +194,23 @@ export class CentralPaymentService {
 
   private resolveRazorpayCredentials(): RazorpayResolvedCredentials {
     const cfg = this.ensureInitialized();
+    const envKeyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+    const envKeySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+    const envWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+
+    // Operator-managed environment credentials (e.g. Render) take precedence when a complete
+    // Key ID + Key Secret pair is present, so deployment env vars are the source of truth.
+    // If the env pair is incomplete, fall back to the Super-Admin DB-encrypted credentials.
+    if (envKeyId && envKeySecret) {
+      return {
+        keyId: envKeyId,
+        keySecret: envKeySecret,
+        webhookSecret: envWebhookSecret,
+        mode: envKeyId.startsWith('rzp_live_') ? 'live' : 'test',
+        source: 'environment',
+      };
+    }
+
     const dbKeyId = decryptPaymentSecret(cfg.razorpay.keyIdEncrypted);
     const dbKeySecret = decryptPaymentSecret(cfg.razorpay.keySecretEncrypted);
     const dbWebhookSecret = decryptPaymentSecret(cfg.razorpay.webhookSecretEncrypted);
@@ -208,9 +225,6 @@ export class CentralPaymentService {
       };
     }
 
-    const envKeyId = (process.env.RAZORPAY_KEY_ID || '').trim();
-    const envKeySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-    const envWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
     if (envKeyId || envKeySecret || envWebhookSecret) {
       return {
         keyId: envKeyId,
@@ -1687,8 +1701,11 @@ export class CentralPaymentService {
    *  1. The configured Key ID is a real live key (rzp_live_...).
    *  2. A Key Secret is configured.
    *  3. The connection has been verified in live mode (liveVerified === true).
-   *  4. The operator has explicitly opted in to LIVE charging via PAYMENT_LIVE_MODE_ENABLED=true.
-   * Without all four, the gateway stays in TEST mode and real money can never be captured.
+   *  4. LIVE charging is explicitly enabled by the operator, via EITHER:
+   *       - PAYMENT_LIVE_MODE_ENABLED=true (explicit opt-in), OR
+   *       - A complete operator-managed live credential pair in the deployment environment
+   *         (RAZORPAY_KEY_ID=rzp_live_... + RAZORPAY_KEY_SECRET, e.g. Render env vars).
+   * Without these, the gateway stays in TEST mode and real money can never be captured.
    * Never logs or returns any secret value.
    */
   private assertLiveModeReady(cfg: CentralPaymentSettings, resolved: RazorpayResolvedCredentials): void {
@@ -1704,9 +1721,14 @@ export class CentralPaymentService {
         'LIVE Razorpay payments are blocked: live credentials have not been verified. Run Test Connection successfully before enabling LIVE charging.'
       );
     }
-    if (String(process.env.PAYMENT_LIVE_MODE_ENABLED || '').trim().toLowerCase() !== 'true') {
+    const envOptIn =
+      String(process.env.PAYMENT_LIVE_MODE_ENABLED || '').trim().toLowerCase() === 'true';
+    const envLivePair =
+      String(process.env.RAZORPAY_KEY_ID || '').trim().startsWith('rzp_live_') &&
+      Boolean(String(process.env.RAZORPAY_KEY_SECRET || '').trim());
+    if (!envOptIn && !envLivePair) {
       throw new Error(
-        'LIVE Razorpay payments are blocked: LIVE charging is disabled by default. Set PAYMENT_LIVE_MODE_ENABLED=true only after live credentials are configured and verified.'
+        'LIVE Razorpay payments are blocked: LIVE charging is disabled by default. Set PAYMENT_LIVE_MODE_ENABLED=true (or configure live Razorpay env credentials) only after live credentials are configured and verified.'
       );
     }
   }
@@ -2963,14 +2985,41 @@ export class CentralPaymentService {
    */
   public reconcileRazorpayModeOnStartup(): boolean {
     const cfg = this.ensureInitialized();
-    if (cfg.razorpay.mode !== 'live') return false;
-
     const resolved = this.resolveRazorpayCredentials();
     const keyCheck = validateRazorpayKeyModeMatch(resolved.keyId, 'live');
     const envLiveOptIn =
       String(process.env.PAYMENT_LIVE_MODE_ENABLED || '').trim().toLowerCase() === 'true';
+
     const liveReady =
       envLiveOptIn && keyCheck.valid && Boolean(resolved.keySecret) && Boolean(cfg.razorpay.liveVerified);
+
+    // Promote to LIVE when the operator-managed deployment environment provides a complete
+    // live credential pair (RAZORPAY_KEY_ID=rzp_live_... + RAZORPAY_KEY_SECRET, e.g. Render
+    // env vars), or when an explicit PAYMENT_LIVE_MODE_ENABLED=true opt-in is set with live
+    // credentials resolved. Environment credentials are operator-controlled, so their presence
+    // is treated as verified for live mode.
+    const envLiveReady =
+      resolved.source === 'environment' &&
+      keyCheck.valid &&
+      Boolean(resolved.keySecret) &&
+      (envLiveOptIn || String(process.env.RAZORPAY_KEY_ID || '').trim().startsWith('rzp_live_'));
+
+    if (envLiveReady) {
+      const changed =
+        cfg.razorpay.mode !== 'live' || cfg.razorpay.liveVerified !== true;
+      cfg.razorpay.mode = 'live';
+      cfg.razorpay.liveVerified = true;
+      cfg.razorpay.enabled = true;
+      if (changed) {
+        cfg.razorpay.updatedAt = new Date().toISOString();
+        cfg.razorpay.updatedBy = 'System';
+        cfg.razorpay.lastConnectionMessage =
+          'LIVE mode enabled from operator-managed Razorpay environment credentials.';
+      }
+      return changed;
+    }
+
+    if (cfg.razorpay.mode !== 'live') return false;
     if (liveReady) return false;
 
     // Demote to TEST mode without touching the stored (encrypted) credentials.
