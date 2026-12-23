@@ -471,8 +471,14 @@ export interface DatabaseSchema {
   chefWelcomeManager?: ChefWelcomeManagerState;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+// The data directory can be pointed at a persistent disk (e.g. a Render Disk mount) via
+// KITCHKRAFT_DATA_DIR so the live database and uploads survive deploys/restarts.
+const DATA_DIR = process.env.KITCHKRAFT_DATA_DIR?.trim()
+  ? path.resolve(process.env.KITCHKRAFT_DATA_DIR.trim())
+  : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'kitchkraft_db.json');
+// Snapshot directory for pre-boot safety copies (never wiped by a bad start).
+const DB_BACKUP_DIR = path.join(DATA_DIR, 'backups');
 
 function hashPassword(password: string): string {
   return crypto.createHash('sha256').update(`kk_salt_2026:${password}`).digest('hex');
@@ -947,6 +953,18 @@ class PersistentDatabase {
     // Validate production secrets before touching persistent data. Missing configuration must
     // never fall through the recovery path and seed known development credentials in production.
     getSeedEmployeePasswords();
+    // Safety snapshot of the existing DB before any boot-time migration/persist, so a bad
+    // startup can never destroy live data. Best-effort: never blocks startup on IO errors.
+    if (fs.existsSync(DB_FILE)) {
+      try {
+        if (!fs.existsSync(DB_BACKUP_DIR)) fs.mkdirSync(DB_BACKUP_DIR, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        fs.copyFileSync(DB_FILE, path.join(DB_BACKUP_DIR, `kitchkraft_db.pre-boot-${stamp}.json`));
+      } catch (backupErr) {
+        console.warn('[DB] Pre-boot safety snapshot skipped:', backupErr);
+      }
+    }
+    let parsedFromDisk = false;
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -962,6 +980,7 @@ class PersistentDatabase {
       if (fs.existsSync(DB_FILE)) {
         const raw = await fs.promises.readFile(DB_FILE, 'utf-8');
         const parsed = JSON.parse(raw);
+        parsedFromDisk = true;
 
         // Merge categories and products so newly added catalog categories always appear
         const existingCatIds = new Set((parsed.categories || []).map((c: any) => c.id));
@@ -1241,7 +1260,19 @@ class PersistentDatabase {
         await this.persist();
       }
     } catch (err) {
-      console.error('[DB] Failed to load disk database, using defaults:', err);
+      // A DB file exists: never overwrite it with seeded defaults (that would silently wipe
+      // live customers, orders, employees and sessions). If the file was parsed successfully
+      // and a later boot step failed, keep the loaded data and continue instead of reseeding.
+      if (fs.existsSync(DB_FILE)) {
+        if (!parsedFromDisk) {
+          console.error('[DB] Failed to load existing database. Refusing to overwrite with defaults:', err);
+          throw err;
+        }
+        console.error('[DB] Post-load boot step failed; keeping loaded database (not reseeding):', err);
+        this.isLoaded = true;
+        return;
+      }
+      console.error('[DB] No database file found, seeding defaults:', err);
       this.data = this.getDefaultData();
       this.migrateAdminRoleAccounts();
       this.migrateInquiryEmailRecipient();
@@ -1249,6 +1280,7 @@ class PersistentDatabase {
       this.hydrateOrderTrackingFields();
       await this.hydrateInvoiceQrCodesAndDefaultTemplate();
       await this.cinematicVideos.ensureInitialized();
+      await this.persist();
     }
     this.isLoaded = true;
   }

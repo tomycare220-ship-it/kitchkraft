@@ -226,3 +226,42 @@ test('Live guard: env LIVE credential pair alone (Render env vars) promotes to l
     else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
   }
 });
+
+test('Live guard: LIVE env creds enable customer-facing Razorpay methods when all are disabled (fresh seed)', () => {
+  const prevOptIn = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+  process.env.RAZORPAY_KEY_ID = LIVE_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = LIVE_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_env_live';
+  try {
+    const h = buildHarness({ mode: 'test', keyId: TEST_KEY_ID, keySecret: TEST_KEY_SECRET });
+    // Simulate a freshly seeded DB where all Razorpay methods default to disabled.
+    h.data.centralPaymentSettings.methods = h.data.centralPaymentSettings.methods.map((m: any) => ({
+      ...m,
+      enabled: m.requiresRazorpay ? false : m.enabled,
+    }));
+    const changed = h.service.reconcileRazorpayModeOnStartup();
+    assert.equal(changed, true);
+    const rzpMethods = h.data.centralPaymentSettings.methods.filter((m: any) => m.requiresRazorpay);
+    assert.ok(
+      rzpMethods.find((m: any) => m.key === 'razorpay_checkout')?.enabled === true,
+      'razorpay_checkout should be enabled when gateway goes LIVE'
+    );
+    assert.ok(
+      rzpMethods.find((m: any) => m.key === 'razorpay_payment_link')?.enabled === true,
+      'razorpay_payment_link should be enabled when gateway goes LIVE'
+    );
+  } finally {
+    if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+  }
+});

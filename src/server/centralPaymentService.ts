@@ -3010,13 +3010,26 @@ export class CentralPaymentService {
       cfg.razorpay.mode = 'live';
       cfg.razorpay.liveVerified = true;
       cfg.razorpay.enabled = true;
-      if (changed) {
+      // Razorpay options must be visible when the gateway is live. On a freshly seeded DB the
+      // Razorpay methods default to disabled, which hides them from customers — enable the
+      // customer-facing Razorpay methods when ALL of them are currently disabled.
+      const razorpayMethods = cfg.methods.filter((m) => m.requiresRazorpay);
+      let methodsChanged = false;
+      if (razorpayMethods.length > 0 && razorpayMethods.every((m) => !m.enabled)) {
+        for (const m of razorpayMethods) {
+          if (m.key === 'razorpay_checkout' || m.key === 'razorpay_payment_link') {
+            m.enabled = true;
+            methodsChanged = true;
+          }
+        }
+      }
+      if (changed || methodsChanged) {
         cfg.razorpay.updatedAt = new Date().toISOString();
         cfg.razorpay.updatedBy = 'System';
         cfg.razorpay.lastConnectionMessage =
           'LIVE mode enabled from operator-managed Razorpay environment credentials.';
       }
-      return changed;
+      return changed || methodsChanged;
     }
 
     if (cfg.razorpay.mode !== 'live') return false;
