@@ -1,19 +1,60 @@
 #!/usr/bin/env bash
-# KitchKraft safe VPS deployment
+# KitchKraft safe VPS deployment with full recovery backup
+
 set -Eeuo pipefail
 
 APP_DIR="${APP_DIR:-/var/www/kitchkraft}"
 PM2_APP="${PM2_APP:-kitchkraft}"
 TARGET_REF="${DEPLOY_REF:-origin/main}"
-STAMP="$(date -u +%Y%m%d-%H%M%S)"
+STAMP="$(date -u +%Y%m%d-%H%M%S)-$$"
+RECOVERY_DIR="/var/backups/kitchkraft/deploy-${STAMP}"
 
-log() { printf '\n[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
-die() { echo "FATAL: $*" >&2; exit 1; }
+log() {
+  printf '\n[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"
+}
 
+die() {
+  echo "FATAL: $*" >&2
+  exit 1
+}
+
+[[ "$APP_DIR" == "/var/www/kitchkraft" ]] || die "Unexpected APP_DIR"
 cd "$APP_DIR"
 
 [[ -f "$APP_DIR/.env" ]] || die ".env missing"
 [[ -d "$APP_DIR/.git" ]] || die "Not a Git checkout"
+[[ -d "$APP_DIR/node_modules" ]] || die "node_modules missing"
+[[ -d "$APP_DIR/dist" ]] || die "dist missing"
+
+TRACKED_DATA="$(git ls-files .env data/kitchkraft_db.json)"
+[[ -z "$TRACKED_DATA" ]] || die ".env or production database is tracked by Git"
+
+env_value() {
+  {
+    grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$APP_DIR/.env" || true
+  } |
+    tail -1 |
+    cut -d= -f2- |
+    sed -E 's/^["'"'"']//; s/["'"'"']$//' || true
+}
+
+ENV_DATA_DIR="$(env_value KITCHKRAFT_DATA_DIR)"
+
+if [[ -n "$ENV_DATA_DIR" ]]; then
+  case "$ENV_DATA_DIR" in
+    /*) DATA_DIR="$ENV_DATA_DIR" ;;
+    *) DATA_DIR="$APP_DIR/$ENV_DATA_DIR" ;;
+  esac
+else
+  DATA_DIR="$APP_DIR/data"
+fi
+
+[[ -n "$DATA_DIR" && "$DATA_DIR" != "/" ]] || die "Unsafe DATA_DIR"
+
+DB_FILE="${DATA_DIR}/kitchkraft_db.json"
+UPLOADS_DIR="${DATA_DIR}/uploads"
+
+[[ -d "$UPLOADS_DIR" ]] || die "Production uploads directory missing"
 
 BUN_BIN="$(command -v bun || true)"
 if [[ -z "$BUN_BIN" && -x "$HOME/.bun/bin/bun" ]]; then
@@ -27,26 +68,10 @@ BUN_VERSION="$("$BUN_BIN" --version)"
 PM2_BIN="$(command -v pm2 || true)"
 [[ -n "$PM2_BIN" ]] || die "PM2 is not installed"
 
-env_value() {
-  { grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$APP_DIR/.env" || true; } |
-    tail -1 | cut -d= -f2- | sed -E 's/^["'"'"']//; s/["'"'"']$//' || true
-}
-
 PORT="${PORT:-$(env_value PORT)}"
 PORT="${PORT:-3000}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:${PORT}/api/health}"
 
-ENV_DATA_DIR="$(env_value KITCHKRAFT_DATA_DIR)"
-if [[ -n "$ENV_DATA_DIR" ]]; then
-  case "$ENV_DATA_DIR" in
-    /*) DATA_DIR="$ENV_DATA_DIR" ;;
-    *) DATA_DIR="$APP_DIR/$ENV_DATA_DIR" ;;
-  esac
-else
-  DATA_DIR="$APP_DIR/data"
-fi
-
-DB_FILE="${DATA_DIR}/kitchkraft_db.json"
 PREV_SHA="$(git rev-parse HEAD)"
 
 health_check() {
@@ -60,42 +85,39 @@ health_check() {
 }
 
 rollback() {
-  log "DEPLOY FAILED — starting rollback to $PREV_SHA"
+  log "DEPLOY FAILED - restoring previous release"
 
-  if ! git reset --hard "$PREV_SHA"; then
-    log "CRITICAL: Git rollback failed. Manual VPS recovery required."
+  git reset --hard "$PREV_SHA" || {
+    log "CRITICAL: Git rollback failed."
     return 1
-  fi
+  }
 
-  if ! "$BUN_BIN" install --frozen-lockfile; then
-    log "CRITICAL: Dependency restore failed."
+  mkdir -p "$UPLOADS_DIR"
+  cp -a "$RECOVERY_DIR/uploads/." "$UPLOADS_DIR/" || {
+    log "CRITICAL: Upload restoration failed."
     return 1
-  fi
+  }
 
-  rm -rf "$APP_DIR/dist"
+  rm -rf -- "$APP_DIR/node_modules" "$APP_DIR/dist"
 
-  if ! "$BUN_BIN" run build; then
-    log "CRITICAL: Previous version build failed."
-    return 1
-  fi
+  cp -a "$RECOVERY_DIR/node_modules" "$APP_DIR/node_modules" || return
 
-  if ! "$PM2_BIN" reload "$PM2_APP" --update-env; then
-    log "CRITICAL: PM2 rollback reload failed."
-    return 1
-  fi
+  cp -a "$RECOVERY_DIR/dist" "$APP_DIR/dist" || return 1
 
-  if ! health_check; then
+  "$PM2_BIN" restart "$PM2_APP" --update-env || return 1
+
+  health_check || {
     log "CRITICAL: Previous version health check failed."
     return 1
-  fi
+  }
 
-  log "Rollback successful. Production is back on $PREV_SHA"
+  log "Rollback successful. Production restored to $PREV_SHA"
 }
 
 deploy_failed() {
   log "Deployment step failed."
   if ! rollback; then
-    log "URGENT: Automatic rollback was not successful. Inspect VPS immediately."
+    log "URGENT: Automatic rollback failed. Manual VPS recovery required."
   fi
   exit 1
 }
@@ -103,18 +125,33 @@ deploy_failed() {
 log "Current commit: $PREV_SHA"
 log "Bun version: $BUN_VERSION"
 
-# Backup production database before changing code.
+AVAILABLE_KB="$(df -Pk "$APP_DIR" | awk 'NR==2 {print $4}')"
+[[ "$AVAILABLE_KB" -gt 2097152 ]] || die "Less than 2 GB free disk space"
+
+log "Creating recovery backup..."
+mkdir -p "$RECOVERY_DIR"
+
+cp -a "$UPLOADS_DIR" "$RECOVERY_DIR/uploads"
+[[ -d "$RECOVERY_DIR/uploads" ]] || die "Uploads backup verification failed"
+
+cp -a "$APP_DIR/node_modules" "$RECOVERY_DIR/node_modules"
+cp -a "$APP_DIR/dist" "$RECOVERY_DIR/dist"
+
+[[ -d "$RECOVERY_DIR/node_modules" ]] || die "node_modules backup verification failed"
+[[ -d "$RECOVERY_DIR/dist" ]] || die "dist backup verification failed"
+
 if [[ -f "$DB_FILE" ]]; then
   mkdir -p "${DATA_DIR}/backups"
   cp -p "$DB_FILE" "${DATA_DIR}/backups/kitchkraft_db.pre-deploy-${STAMP}.json"
-  log "Database backup created."
+  log "Production database backup created."
 else
   log "WARNING: Production DB not found at $DB_FILE"
 fi
 
-log "Fetching latest code..."
-git fetch --prune origin || deploy_failed
+log "Recovery backup completed: $RECOVERY_DIR"
 
+log "Fetching latest code..."
+git fetch --prune origin || die "Git fetch failed; production was not changed"
 git rev-parse --verify "$TARGET_REF" >/dev/null 2>&1 || die "Target ref not found: $TARGET_REF"
 
 log "Updating tracked code..."
@@ -123,11 +160,14 @@ git reset --hard "$TARGET_REF" || deploy_failed
 NEW_SHA="$(git rev-parse HEAD)"
 log "Deploying commit: $NEW_SHA"
 
+mkdir -p "$UPLOADS_DIR"
+cp -a "$RECOVERY_DIR/uploads/." "$UPLOADS_DIR/" || deploy_failed
 log "Installing dependencies..."
+
 "$BUN_BIN" install --frozen-lockfile || deploy_failed
 
 log "Building production app..."
-rm -rf "$APP_DIR/dist"
+rm -rf -- "$APP_DIR/dist"
 "$BUN_BIN" run build || deploy_failed
 
 log "Reloading PM2..."
@@ -139,3 +179,4 @@ health_check || deploy_failed
 log "SUCCESS: Deployment completed."
 log "Production commit: $NEW_SHA"
 log "Health check: $HEALTH_URL"
+log "Recovery backup retained: $RECOVERY_DIR"
