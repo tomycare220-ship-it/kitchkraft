@@ -30,3 +30,8 @@ backups/
 *.jks
 serviceAccount*.json
 *credentials*.json
+
+# Local database snapshots and QA artifacts
+/data/kitchkraft_db.*.json
+/backups-manual-*.json
+/data/qa-*.png

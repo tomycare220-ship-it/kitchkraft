@@ -40,7 +40,6 @@ import { Category, CartItem, Product, UserSession, WebsiteGlobalSettings, Websit
 import { toMailtoHref, toTelHref } from '../../utils/companyProfile';
 import { getRoleDisplayTitle } from '../../utils/erpRbac';
 import { HeaderUserControls } from '../profile/HeaderUserControls';
-import { DigitalHeaderBar } from './DigitalHeaderBar';
 
 interface NavbarProps {
   categories: Category[];
@@ -92,6 +91,84 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileProductsOpen, setMobileProductsOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Third navigation header: shared transparent-yellow zoom highlight that glides between items
+  const navRowRef = useRef<HTMLDivElement | null>(null);
+  const navItemRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [navHoverKey, setNavHoverKey] = useState<string | null>(null);
+  const [navHighlight, setNavHighlight] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const handleNavHoverStart = (key: string) => {
+    const row = navRowRef.current;
+    const el = navItemRefs.current[key];
+    if (!row || !el) return;
+    const rowRect = row.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    setNavHoverKey(key);
+    setNavHighlight({
+      left: rect.left - rowRect.left,
+      top: rect.top - rowRect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+  };
+
+  const handleNavHoverEnd = (key: string) => {
+    setNavHoverKey((current) => (current === key ? null : current));
+  };
+
+  const handleNavAreaLeave = () => {
+    setNavHoverKey(null);
+  };
+
+  // Keep the highlight glued to the active item (rapid moves, dropdown open, font load, resize)
+  useEffect(() => {
+    if (!navHoverKey) return;
+    const sync = () => {
+      const row = navRowRef.current;
+      const el = navItemRefs.current[navHoverKey];
+      if (!row || !el) return;
+      const rowRect = row.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      setNavHighlight((prev) => {
+        const next = {
+          left: rect.left - rowRect.left,
+          top: rect.top - rowRect.top,
+          width: rect.width,
+          height: rect.height,
+        };
+        if (
+          prev &&
+          Math.abs(prev.left - next.left) < 0.5 &&
+          Math.abs(prev.top - next.top) < 0.5 &&
+          Math.abs(prev.width - next.width) < 0.5 &&
+          Math.abs(prev.height - next.height) < 0.5
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, [navHoverKey]);
+
+  // Reset the hover highlight if the desktop nav unmounts (viewport shrink to mobile)
+  useEffect(() => {
+    if (!navHoverKey) return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => {
+      if (!mq.matches) setNavHoverKey(null);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [navHoverKey]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -161,19 +238,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shadow-xs">
-      {/* Topmost Premium Live Digital Header Bar (Email + Dark Theme Toggle + Live Clock + Live Date) */}
-      <DigitalHeaderBar
-        email={settings.email}
-        gstin={settings.gstin}
-        announcementText={
-          globalSettings?.headerAnnouncementEnabled !== false
-            ? globalSettings?.headerAnnouncementText?.trim() || undefined
-            : undefined
-        }
-      />
-
-      {/* Main Header with Enlarged Logo, Logo-Matched Company Name & Compact Search */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-1.5 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4">
+      {/* Main Header (compact height; the info strip now lives in the footer) */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-1 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4">
         {/* Brand Logo + Official Company Name */}
         <button
           onClick={() => onNavigate('home')}
@@ -182,19 +248,19 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <span className="kk-logo-3d-stage shrink-0">
             <span className="kk-logo-3d-rotor">
-              <Logo size="header" />
+              <Logo size="header" className="kk-header-logo" />
             </span>
           </span>
           <div className="flex flex-col justify-center min-w-0">
             <span className="kk-brand-cinematic-stage min-w-0" aria-hidden="true">
-              <span className="kk-brand-cinematic-text kk-brand-cinematic-v1 font-black text-[15px] sm:text-[21px] lg:text-[23px] xl:text-[26px] leading-[1.1] tracking-[0.13em] whitespace-nowrap">
+              <span className="kk-brand-cinematic-text kk-brand-cinematic-v1 font-black text-[14px] sm:text-[19px] lg:text-[21px] xl:text-[23px] leading-[1.08] tracking-[0.13em] whitespace-nowrap">
                 KITCHKRAFT
               </span>
-              <span className="kk-brand-cinematic-text kk-brand-cinematic-v2 font-extrabold text-[10px] sm:text-[13.5px] lg:text-[14.5px] xl:text-[16.5px] leading-[1.15] tracking-[0.055em] whitespace-normal sm:whitespace-nowrap">
+              <span className="kk-brand-cinematic-text kk-brand-cinematic-v2 font-extrabold text-[9.5px] sm:text-[12px] lg:text-[13px] xl:text-[14.5px] leading-[1.12] tracking-[0.055em] whitespace-normal sm:whitespace-nowrap">
                 KITCHKRAFT INDUSTRIES PVT. LTD.
               </span>
             </span>
-            <span className="hidden sm:block text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500 mt-0.5">
+            <span className="hidden sm:block text-[9px] font-semibold uppercase tracking-[0.16em] text-slate-500 mt-0.5">
               {globalSettings?.tagline?.trim() || 'Commercial Kitchen & Industrial Machinery'}
             </span>
           </div>
@@ -621,15 +687,46 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Brushed Metallic Horizontal Navigation Bar (Silver, Dark Gunmetal & Champagne-Gold Accents) */}
       <nav
         aria-label="Primary Navigation"
-        className="kk-metallic-nav-bar text-[10.5px] xl:text-[11.5px] 2xl:text-[12px] font-bold hidden lg:block overflow-x-visible relative"
+        className="kk-metallic-nav-bar kk-nav-cinematic text-[10.5px] xl:text-[11.5px] 2xl:text-[12px] font-bold hidden lg:block overflow-x-visible relative"
+        onMouseLeave={handleNavAreaLeave}
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-5 py-0.5 flex items-center justify-between gap-1 relative z-10">
-          <div className="flex items-center gap-0 xl:gap-0.5 flex-nowrap w-full justify-between">
+          <div
+            ref={navRowRef}
+            className="relative flex items-center gap-0 xl:gap-0.5 flex-nowrap w-full justify-between"
+          >
+            {/* Shared transparent-yellow highlight box — glides between items */}
+            <span
+              aria-hidden="true"
+              data-testid="nav-yellow-highlight"
+              className={`kk-nav-yellow-highlight pointer-events-none absolute left-0 top-0 z-0 ${
+                navHoverKey && navHighlight ? 'kk-nav-yellow-highlight-active' : ''
+              }`}
+              style={
+                navHighlight
+                  ? {
+                      width: `${navHighlight.width}px`,
+                      height: `${navHighlight.height}px`,
+                      transform: `translate3d(${navHighlight.left}px, ${navHighlight.top}px, 0) scale(${
+                        navHoverKey ? '1.06' : '1'
+                      })`,
+                    }
+                  : undefined
+              }
+            />
+
             {/* 1. Home */}
             {isNavVisible('home') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['home'] = el;
+                }}
+                data-nav-key="home"
+                onMouseEnter={() => handleNavHoverStart('home')}
+                onFocus={() => handleNavHoverStart('home')}
+                onBlur={() => handleNavHoverEnd('home')}
                 onClick={() => onNavigate('home')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
                   activeView === 'home' ? 'kk-metallic-nav-active' : ''
                 }`}
               >
@@ -640,8 +737,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* 2. About Us */}
             {isNavVisible('about') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['about'] = el;
+                }}
+                data-nav-key="about"
+                onMouseEnter={() => handleNavHoverStart('about')}
+                onFocus={() => handleNavHoverStart('about')}
+                onBlur={() => handleNavHoverEnd('about')}
                 onClick={() => onNavigate('about')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
                   activeView === 'about' ? 'kk-metallic-nav-active' : ''
                 }`}
               >
@@ -653,15 +757,28 @@ export const Navbar: React.FC<NavbarProps> = ({
             {isNavVisible('products') && (
               <div
                 className="relative"
-                onMouseEnter={() => setCategoryDropdownOpen(true)}
-                onMouseLeave={() => setCategoryDropdownOpen(false)}
+                onMouseEnter={() => {
+                  setCategoryDropdownOpen(true);
+                  handleNavHoverStart('products');
+                }}
+                onMouseLeave={() => {
+                  setCategoryDropdownOpen(false);
+                  handleNavHoverEnd('products');
+                }}
               >
                 <button
+                  ref={(el) => {
+                    navItemRefs.current['products'] = el;
+                  }}
+                  data-nav-key="products"
+                  onMouseEnter={() => handleNavHoverStart('products')}
+                  onFocus={() => handleNavHoverStart('products')}
+                  onBlur={() => handleNavHoverEnd('products')}
                   onClick={() => {
                     onNavigate('catalog');
                     setCategoryDropdownOpen(!categoryDropdownOpen);
                   }}
-                  className={`kk-metallic-nav-item flex items-center gap-0.5 xl:gap-1 px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
+                  className={`kk-metallic-nav-item relative z-10 flex items-center gap-0.5 xl:gap-1 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
                     activeView === 'catalog' || categoryDropdownOpen ? 'kk-metallic-nav-active' : ''
                   }`}
                 >
@@ -722,8 +839,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* 4. Ice Cream Machine */}
             {isNavVisible('ice-cream-machine') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['ice-cream-machine'] = el;
+                }}
+                data-nav-key="ice-cream-machine"
+                onMouseEnter={() => handleNavHoverStart('ice-cream-machine')}
+                onFocus={() => handleNavHoverStart('ice-cream-machine')}
+                onBlur={() => handleNavHoverEnd('ice-cream-machine')}
                 onClick={() => onNavigate('ice-cream-machine')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
                   activeView === 'ice-cream-machine' ? 'kk-metallic-nav-active' : ''
                 }`}
               >
@@ -739,8 +863,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* 5. Industrial Machinery */}
             {isNavVisible('industrial-machinery') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['industrial-machinery'] = el;
+                }}
+                data-nav-key="industrial-machinery"
+                onMouseEnter={() => handleNavHoverStart('industrial-machinery')}
+                onFocus={() => handleNavHoverStart('industrial-machinery')}
+                onBlur={() => handleNavHoverEnd('industrial-machinery')}
                 onClick={() => onNavigate('industrial-machinery')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
                   activeView === 'industrial-machinery' ? 'kk-metallic-nav-active' : ''
                 }`}
               >
@@ -756,8 +887,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* 6. 3D Showroom */}
             {isNavVisible('3d-showroom') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['3d-showroom'] = el;
+                }}
+                data-nav-key="3d-showroom"
+                onMouseEnter={() => handleNavHoverStart('3d-showroom')}
+                onFocus={() => handleNavHoverStart('3d-showroom')}
+                onBlur={() => handleNavHoverEnd('3d-showroom')}
                 onClick={() => onNavigate('3d-showcase')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer flex items-center gap-1 ${
                   activeView === '3d-showcase' || activeView === '3d-planner'
                     ? 'kk-metallic-nav-active'
                     : ''
@@ -777,8 +915,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* 7. Contact Us */}
             {isNavVisible('contact') && (
               <button
+                ref={(el) => {
+                  navItemRefs.current['contact'] = el;
+                }}
+                data-nav-key="contact"
+                onMouseEnter={() => handleNavHoverStart('contact')}
+                onFocus={() => handleNavHoverStart('contact')}
+                onBlur={() => handleNavHoverEnd('contact')}
                 onClick={() => onNavigate('contact')}
-                className={`kk-metallic-nav-item px-1.5 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
+                className={`kk-metallic-nav-item relative z-10 px-2 xl:px-2.5 py-1.5 whitespace-nowrap font-bold cursor-pointer ${
                   activeView === 'contact' ? 'kk-metallic-nav-active' : ''
                 }`}
               >

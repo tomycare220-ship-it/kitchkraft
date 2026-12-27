@@ -383,8 +383,13 @@ export function computeInvoicePayableSummary(
       .filter((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected')
       .reduce((sum, t) => sum + Math.max(0, (t.amount || 0) - (t.refundedAmount || 0)), 0)
   );
-  // Respect the higher of existing invoice paidAmount/depositAmount and verified central ledger total
-  const verifiedPaidAmount = roundInr(Math.max(depositFields.depositAmount, invoice.paidAmount || 0, txVerified));
+  // When verified ledger rows exist they are the single source of truth.
+  // Only fall back to the invoice's own legacy deposit/paid fields when the
+  // ledger has no verified rows for this invoice (pre-ledger invoices).
+  const hasVerifiedLedger = txVerified > 0;
+  const verifiedPaidAmount = hasVerifiedLedger
+    ? txVerified
+    : roundInr(Math.max(depositFields.depositAmount, invoice.paidAmount || 0));
   const pendingVerificationAmount = roundInr(
     transactions
       .filter(

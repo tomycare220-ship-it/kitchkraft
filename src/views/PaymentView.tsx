@@ -73,6 +73,9 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
   const [remarks, setRemarks] = useState('');
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [submittingManual, setSubmittingManual] = useState(false);
+  // Partial payment support: defaults to the full payable amount, editable so a
+  // customer can pay a part now (e.g. 40%) with a verified receipt per payment.
+  const [payAmountInput, setPayAmountInput] = useState<string>(String(order.netPayable || ''));
 
   // Razorpay Checkout & Dynamic QR states
   const [launchingRazorpay, setLaunchingRazorpay] = useState(false);
@@ -167,12 +170,22 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
       setErrorMsg('Enter a valid payment date that is not in the future.');
       return;
     }
+    const requestedAmount = Number(payAmountInput);
+    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+      setErrorMsg('Enter the payment amount received (greater than ₹0).');
+      return;
+    }
+    if (requestedAmount > order.netPayable + 0.01) {
+      setErrorMsg(`Payment amount cannot exceed ₹${formatInrAmount(order.netPayable)}.`);
+      return;
+    }
 
     setSubmittingManual(true);
     try {
       const tx = await api.submitOrderManualPayment(order.id, {
         paymentMethodKey: selectedMethod,
         utrReference: utrNumber.trim(),
+        requestedAmount,
         paymentDate,
         remarks: remarks.trim() || undefined,
         screenshotUrl: screenshotDataUrl || undefined,
@@ -219,7 +232,7 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
         throw new Error('Could not load Razorpay Checkout script. Please check internet connectivity.');
       }
 
-      const init = await api.createOrderRazorpayOrder(order.id);
+      const init = await api.createOrderRazorpayOrder(order.id, requestedRazorpayAmount);
       const RazorpayCtor = (window as any).Razorpay;
       const rzp = new RazorpayCtor({
         key: init.keyId,
@@ -379,6 +392,10 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
     order.paymentStatus === 'Submitted' || order.orderStatus === 'Payment Submitted';
   const isPaymentApproved = order.paymentStatus === 'Approved';
   const enabledMethods = paymentConfig?.methods || [];
+  const requestedRazorpayAmount =
+    payAmountInput && Number(payAmountInput) > 0 && Number(payAmountInput) <= order.netPayable + 0.01
+      ? Number(payAmountInput)
+      : undefined;
 
   return (
     <div className="bg-slate-50 min-h-screen py-8 sm:py-10">
@@ -636,6 +653,24 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
                       Submit UTR / UPI Transaction Reference for Verification
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Payment Amount Received (₹) *
+                        </label>
+                        <input
+                          required
+                          type="number"
+                          min={1}
+                          step={0.01}
+                          max={order.netPayable}
+                          value={payAmountInput}
+                          onChange={(e) => setPayAmountInput(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                        />
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Pay the full ₹{formatInrAmount(order.netPayable)} or a part (e.g. 40% advance). Each verified payment gets its own receipt.
+                        </p>
+                      </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
                           UTR / UPI / Bank Reference *
@@ -931,6 +966,24 @@ export const PaymentView: React.FC<PaymentViewProps> = ({
                       Submit Bank Transfer / Manual Payment Reference
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Transfer Amount Received (₹) *
+                        </label>
+                        <input
+                          required
+                          type="number"
+                          min={1}
+                          step={0.01}
+                          max={order.netPayable}
+                          value={payAmountInput}
+                          onChange={(e) => setPayAmountInput(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                        />
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Full ₹{formatInrAmount(order.netPayable)} or a part (e.g. 40% advance). Each verified payment gets its own receipt.
+                        </p>
+                      </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
                           UTR / NEFT / IMPS / Reference No. *

@@ -169,6 +169,15 @@ export const AdministrationSuite: React.FC<AdministrationSuiteProps> = ({
     refreshStaff();
   }, [refreshStaff]);
 
+  // Real-time: when another admin session changes staff / master data, refresh automatically.
+  useEffect(() => {
+    const onAdminRefresh = () => {
+      refreshStaff();
+    };
+    window.addEventListener('kk-admin-administration-refresh', onAdminRefresh);
+    return () => window.removeEventListener('kk-admin-administration-refresh', onAdminRefresh);
+  }, [refreshStaff]);
+
   const activeMeta = SECTION_META.find((m) => m.key === section) || SECTION_META[0];
   const ActiveIcon = activeMeta.icon;
 

@@ -136,7 +136,7 @@ function createHarness(initial: {
   const changes: any[] = [];
   const bridge: CentralPaymentDbBridge = {
     getData: () => data,
-    persist: async () => {},
+    persist: async () => { },
     addAuditLog: async () => undefined,
     recordAccountingReceipt: async (p) => {
       ledger.push(p);
@@ -307,4 +307,204 @@ test('Rejected transaction resets order payment status instead of leaving it Sub
   assert.equal(data.orders[0].orderStatus, 'Payment Rejected');
   assert.equal(data.invoices[0].status, 'Unpaid');
   assert.equal(data.invoices[0].paymentStatus, 'Payment Pending');
+});
+
+test('REGRESSION: verified payment on an order whose ledger row lost its invoice link still settles the invoice', async () => {
+  const order = makeOrder();
+  const invoice = makeInvoice();
+  const tx = makeTx({ invoiceId: undefined, invoiceNumber: undefined });
+  const { data, service } = createHarness({ orders: [order], invoices: [invoice], transactions: [tx] });
+  order.invoiceId = invoice.id;
+  order.invoiceNumber = invoice.invoiceNumber;
+
+  await service.verifyTransaction(tx.id, {}, 'Accounts', 'accountant');
+
+  assert.equal(data.centralPaymentTransactions[0].invoiceId, invoice.id);
+  assert.equal(data.invoices[0].status, 'Paid');
+  assert.equal(data.invoices[0].paymentStatus, 'Fully Paid');
+  assert.equal(data.invoices[0].remainingBalance, 0);
+  assert.equal(data.orders[0].paymentStatus, 'Approved');
+});
+
+test('REGRESSION: verification through legacy route promotes the pending ledger row instead of leaving it Pending', async () => {
+  const order = makeOrder({ orderStatus: 'Processing', paymentStatus: 'Approved' });
+  order.paymentProof = {
+    id: 'proof-p1',
+    orderId: order.id,
+    customerName: 'Sync Test Client',
+    customerEmail: 'sync@example.com',
+    customerPhone: '9876543210',
+    amount: 118000,
+    utrNumber: 'UTR556677889900',
+    paymentMethod: 'UPI',
+    submittedAt: '2026-12-20T00:00:00.000Z',
+    status: 'Approved',
+    verifiedBy: 'Accounts',
+    verifiedAt: '2026-12-20T01:00:00.000Z',
+  };
+  order.invoiceId = 'inv-sync-1';
+  const invoice = makeInvoice();
+  const pendingTx = makeTx({ utrReference: 'UTR556677889900', amount: 118000 });
+  const { data, service } = createHarness({ orders: [order], invoices: [invoice], transactions: [pendingTx] });
+
+  const res = await service.ensureVerifiedOrderTransaction(order.id, {
+    utrReference: 'UTR556677889900',
+    verifiedBy: 'Accounts',
+    verifiedByRole: 'accountant',
+  });
+
+  assert.equal(res.transaction.paymentStatus, 'Paid');
+  assert.equal(res.transaction.verificationStatus, 'Verified');
+  assert.ok(res.transaction.receiptNumber);
+  // No duplicate ledger row was created
+  assert.equal(data.centralPaymentTransactions.length, 1);
+  assert.equal(data.invoices[0].status, 'Paid');
+  assert.equal(data.invoices[0].paymentStatus, 'Fully Paid');
+  assert.equal(data.orders[0].paymentStatus, 'Approved');
+});
+
+test('REGRESSION: delivery status is backfilled from the order status during ledger reconciliation', () => {
+  const delivered = makeOrder({ orderStatus: 'Delivered', deliveredAt: '2026-12-21T10:00:00.000Z' });
+  const dispatched = makeOrder({ id: 'ord-sync-2', orderNumber: 'KK-ORD-2026-27-902', orderStatus: 'Dispatched', dispatchedAt: '2026-12-21T09:00:00.000Z' });
+  const { data, service } = createHarness({ orders: [delivered, dispatched], transactions: [] });
+
+  service.reconcileAllFromLedger();
+
+  assert.equal(data.orders[0].deliveryStatus, 'Delivered');
+  assert.equal(data.orders[1].deliveryStatus, 'Dispatched');
+  // Payment status is never changed by delivery
+  assert.equal(data.orders[0].paymentStatus, 'Unpaid');
+  assert.equal(data.orders[0].orderStatus, 'Delivered');
+});
+
+test('REGRESSION: reconciliation backfills a verified ledger row for a legacy-approved payment', () => {
+  const order = makeOrder({ orderStatus: 'Delivered', paymentStatus: 'Approved' });
+  order.paymentProof = {
+    id: 'proof-legacy-1',
+    orderId: order.id,
+    customerName: 'Sync Test Client',
+    customerEmail: 'sync@example.com',
+    customerPhone: '9876543210',
+    amount: 118000,
+    utrNumber: 'UTR112233445566',
+    paymentMethod: 'UPI',
+    submittedAt: '2026-12-20T00:00:00.000Z',
+    status: 'Approved',
+    verifiedBy: 'Accounts',
+    verifiedAt: '2026-12-20T01:00:00.000Z',
+  };
+  const invoice = makeInvoice({ status: 'Paid', paymentStatus: 'Fully Paid', paidAmount: 118000 });
+  order.invoiceId = invoice.id;
+  const { data, service } = createHarness({ orders: [order], invoices: [invoice], transactions: [] });
+
+  const result = service.reconcileAllFromLedger();
+
+  assert.equal(result.backfilledTransactions, 1);
+  const verified = data.centralPaymentTransactions.find((t: any) => t.orderId === order.id);
+  assert.ok(verified);
+  assert.equal(verified.paymentStatus, 'Paid');
+  assert.equal(verified.verificationStatus, 'Verified');
+  assert.ok(verified.receiptNumber);
+  // Second run is a no-op (idempotent, never duplicates the backfilled row)
+  const again = service.reconcileAllFromLedger();
+  assert.equal(again.backfilledTransactions, 0);
+  assert.equal(data.centralPaymentTransactions.length, 1);
+});
+
+test('REGRESSION: reconciliation restores a cancelled invoice payment snapshot from the verified ledger', () => {
+  const order = makeOrder({ orderStatus: 'Confirmed', paymentStatus: 'Approved' });
+  const invoice = makeInvoice({
+    status: 'Cancelled',
+    paymentStatus: 'Payment Pending',
+    paidAmount: 0,
+    depositAmount: 0,
+    remainingBalance: 118000,
+  });
+  order.invoiceId = invoice.id;
+  const verified = makeTx({ paymentStatus: 'Paid', verificationStatus: 'Verified', invoiceId: invoice.id });
+  const { data, service } = createHarness({ orders: [order], invoices: [invoice], transactions: [verified] });
+
+  service.reconcileAllFromLedger();
+
+  assert.equal(data.invoices[0].status, 'Cancelled'); // never silently un-cancelled
+  assert.equal(data.invoices[0].paymentStatus, 'Fully Paid');
+  assert.equal(data.invoices[0].paidAmount, 118000);
+  assert.equal(data.invoices[0].remainingBalance, 0);
+});
+
+test('Order-level partial payment submission is accepted and capped at the remaining balance', async () => {
+  const order = makeOrder();
+  const data: any = {
+    settings: initialSettings,
+    orders: [order],
+    invoices: [],
+    quotations: [],
+    bankAccounts: [],
+    centralPaymentTransactions: [],
+    centralPaymentRefunds: [],
+    razorpayWebhookLogs: [],
+  };
+  const bridge: CentralPaymentDbBridge = {
+    getData: () => data,
+    persist: async () => {},
+    addAuditLog: async () => undefined,
+    recordAccountingReceipt: async () => undefined,
+  };
+  const service = new CentralPaymentService(bridge);
+  service.ensureInitialized();
+  data.centralPaymentSettings.methods.find((m: any) => m.key === 'bank_transfer').enabled = true;
+
+  const partial = await service.submitManualPayment({
+    entityType: 'order',
+    entityId: order.id,
+    paymentMethodKey: 'bank_transfer',
+    utrReference: 'UTRPARTIAL0001',
+    requestedAmount: 40000,
+  });
+  assert.equal(partial.amount, 40000);
+  assert.equal(partial.paymentStatus, 'Verification Pending');
+
+  // Cannot pay more than the remaining balance
+  await assert.rejects(
+    service.submitManualPayment({
+      entityType: 'order',
+      entityId: order.id,
+      paymentMethodKey: 'bank_transfer',
+      utrReference: 'UTRPARTIAL0002',
+      requestedAmount: 999999,
+    }),
+    /cannot exceed remaining balance/i
+  );
+});
+
+test('REGRESSION: confirming a payment AFTER delivery never pulls the order back from Delivered', async () => {
+  const order = makeOrder({ orderStatus: 'Delivered', deliveryStatus: 'Delivered', deliveredAt: '2026-12-21T10:00:00.000Z' });
+  const invoice = makeInvoice();
+  order.invoiceId = invoice.id;
+  const tx = makeTx();
+  const { data, service } = createHarness({ orders: [order], invoices: [invoice], transactions: [tx] });
+
+  await service.verifyTransaction(tx.id, {}, 'Accounts', 'accountant');
+
+  assert.equal(data.orders[0].orderStatus, 'Delivered');
+  assert.equal(data.orders[0].deliveryStatus, 'Delivered');
+  assert.equal(data.orders[0].paymentStatus, 'Approved');
+  // Payment stays fully settled while delivery stays delivered
+  assert.equal(data.invoices[0].status, 'Paid');
+});
+
+test('REGRESSION: reconciliation restores a Delivered order that a payment confirmation had knocked back to Processing', () => {
+  const order = makeOrder({
+    orderStatus: 'Processing',
+    paymentStatus: 'Approved',
+    deliveryStatus: 'Delivered',
+    deliveredAt: '2026-12-21T10:00:00.000Z',
+  });
+  const { data, service } = createHarness({ orders: [order], transactions: [] });
+
+  service.reconcileAllFromLedger();
+
+  assert.equal(data.orders[0].orderStatus, 'Delivered');
+  assert.equal(data.orders[0].deliveryStatus, 'Delivered');
+  assert.equal(data.orders[0].paymentStatus, 'Approved');
 });

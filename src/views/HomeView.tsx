@@ -205,18 +205,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
   ];
   const currentFactorySlide = activeFactorySlide % factorySlides.length;
+  const goToFactorySlide = (nextIndex: number) => {
+    setActiveFactorySlide(((nextIndex % factorySlides.length) + factorySlides.length) % factorySlides.length);
+  };
+  // Touch swipe support for the 5-image hero slider on phones/tablets.
+  const slideTouchStartXRef = React.useRef<number | null>(null);
+  const handleSlideTouchStart = (e: React.TouchEvent) => {
+    slideTouchStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+  const handleSlideTouchEnd = (e: React.TouchEvent) => {
+    const startX = slideTouchStartXRef.current;
+    slideTouchStartXRef.current = null;
+    if (startX === null) return;
+    const endX = e.changedTouches[0]?.clientX ?? startX;
+    const delta = endX - startX;
+    if (Math.abs(delta) < 40) return;
+    goToFactorySlide(delta < 0 ? currentFactorySlide + 1 : currentFactorySlide - 1);
+  };
   const selectedBrochurePhotos =
     selectedBrochureCategory === 'All equipment'
       ? BROCHURE_GALLERY_PHOTOS
       : BROCHURE_GALLERY_PHOTOS.filter((photo) => photo.category === selectedBrochureCategory);
   const visibleBrochurePhotos = selectedBrochurePhotos.slice(0, visibleBrochureImageCount);
 
+  // Auto-advance the 5 hero slides; pauses while the user is interacting (hover/touch).
+  const [factorySlidePaused, setFactorySlidePaused] = React.useState(false);
   React.useEffect(() => {
+    if (factorySlidePaused) return;
     const timer = window.setInterval(() => {
       setActiveFactorySlide((current) => (current + 1) % factorySlides.length);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [factorySlides.length]);
+  }, [factorySlides.length, factorySlidePaused]);
 
   return (
     <div className="space-y-16 pb-16">
@@ -239,14 +259,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* Hero Section */}
-      <section className="relative bg-gradient-to-br from-slate-950 via-[#0f172a] to-[#1e3a8a] text-white overflow-hidden py-16 sm:py-24">
+      <section className="relative bg-gradient-to-br from-slate-950 via-[#0f172a] to-[#1e3a8a] text-white overflow-hidden overflow-x-clip pt-6 pb-10 sm:pt-8 sm:pb-12 lg:pt-10 lg:pb-14">
         {/* Dynamic Admin-Managed Cinematic Background Video */}
         <CinematicHeroVideoLayer pageKey="home" />
         {/* Subtle grid background pattern */}
         <div className="absolute inset-0 z-[1] pointer-events-none opacity-10 bg-[radial-gradient(#93c5fd_1px,transparent_1px)] [background-size:24px_24px]" />
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          <div className="lg:col-span-7 space-y-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          <div className="lg:col-span-7 space-y-4 sm:space-y-5">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-900/60 border border-blue-500/40 text-blue-200 text-xs font-semibold backdrop-blur-xs">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
               <span>
@@ -262,7 +282,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               as="h1"
               tone="dark"
               data-testid="home-hero-heading"
-              className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.1] text-white"
+              className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-[1.08] text-white"
               segments={[
                 {
                   text: `${
@@ -286,7 +306,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               sectionKey="home.hero"
               tone="dark"
               data-testid="home-hero-subtitle"
-              className="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed"
+              className="text-sm sm:text-[15px] text-slate-300 max-w-2xl leading-relaxed"
               text={
                 pageContent?.subheadline?.trim() ||
                 websiteCms?.heroSubheadline ||
@@ -295,10 +315,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             />
 
             {/* CTA Buttons */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 pt-1">
               <button
                 onClick={() => onNavigate('catalog')}
-                className="kk-3d-btn px-6 py-3.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl shadow-lg shadow-blue-900/40 flex items-center gap-2 text-xs sm:text-sm cursor-pointer"
+                data-testid="hero-cta-catalog"
+                className="kk-3d-btn px-6 py-3 sm:py-3.5 bg-[#FFC107] hover:bg-[#FFCA2C] text-slate-950 font-bold rounded-xl shadow-lg shadow-amber-950/30 flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer transition-colors duration-200"
               >
                 <span>{websiteCms?.heroPrimaryCta || 'Browse Equipment Catalog'}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -306,15 +327,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <button
                 onClick={() => onRequestQuote()}
-                className="kk-3d-btn px-6 py-3.5 bg-white/10 hover:bg-white/20 text-white font-bold rounded-xl border border-white/20 backdrop-blur-xs flex items-center gap-2 text-xs sm:text-sm cursor-pointer"
+                data-testid="hero-cta-quote"
+                className="kk-3d-btn px-6 py-3 sm:py-3.5 bg-[#07834B] hover:bg-[#05683B] text-white font-bold rounded-xl shadow-lg shadow-emerald-950/30 flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer transition-colors duration-200"
               >
-                <FileCheck className="w-4 h-4 text-emerald-400" />
+                <FileCheck className="w-4 h-4 text-white" />
                 <span>{websiteCms?.heroSecondaryCta || 'Request Custom Layout Quote'}</span>
               </button>
             </div>
 
             {/* Industrial Metrics Ticker */}
-            <div className="pt-6 border-t border-slate-800/80 grid grid-cols-3 gap-4">
+            <div className="pt-4 border-t border-slate-800/80 grid grid-cols-3 gap-4">
               {heroStats.slice(0, 3).map((stat, idx) => (
                 <div key={idx}>
                   <div
@@ -331,7 +353,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
 
           {/* Hero Visual Card */}
-          <div className="lg:col-span-5 relative">
+          <div className="lg:col-span-5 relative min-w-0 max-w-full">
             <div className="absolute -top-5 -right-2 z-20 hidden sm:flex items-center gap-2 rounded-full border border-emerald-300/30 bg-slate-950/90 px-3 py-2 text-[10px] font-bold text-emerald-300 shadow-xl backdrop-blur-md">
               <ShieldCheck className="h-3.5 w-3.5" />
               Factory-verified fabrication
@@ -340,10 +362,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
               role="region"
               aria-label="Factory fabrication image gallery"
               aria-roledescription="carousel"
-              className="kk-3d-card-dark relative rounded-2xl overflow-hidden shadow-2xl border border-slate-700/60 bg-slate-900 group"
+              className="kk-3d-card-dark relative rounded-2xl overflow-hidden shadow-2xl border border-slate-700/60 bg-slate-900 group max-w-full"
+              onMouseEnter={() => setFactorySlidePaused(true)}
+              onMouseLeave={() => setFactorySlidePaused(false)}
+              onTouchStart={() => setFactorySlidePaused(true)}
+              onTouchEnd={() => setFactorySlidePaused(false)}
             >
+              {/* 5-image sliding stage: fixed-aspect box so every slide fills it edge to edge */}
               <div
-                className="relative h-80 sm:h-96 overflow-hidden"
+                className="relative w-full aspect-[4/3] sm:aspect-[16/11] lg:aspect-[4/3] overflow-hidden"
+                onTouchStart={handleSlideTouchStart}
+                onTouchEnd={handleSlideTouchEnd}
               >
                 <div
                   className="flex h-full transition-transform duration-700 ease-in-out"
@@ -363,10 +392,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         src={slide.src}
                         alt=""
                         aria-hidden="true"
-                        className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-2xl"
+                        className="absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-2xl"
                       />
                       <img
                         src={slide.src}
+                        loading={index === 0 ? 'eager' : 'lazy'}
+                        draggable={false}
                         onError={(event) => {
                           const image = event.currentTarget;
                           if (image.dataset.fallbackApplied) {
@@ -377,61 +408,59 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           image.src = '/images/rekk/kitche%20photo.jpg';
                         }}
                         alt={slide.alt}
-                        className={`kk-3d-img relative z-10 h-full w-full object-contain ${heroCropClass}`}
+                        className={`relative z-10 h-full w-full object-cover ${heroCropClass}`}
                       />
                     </div>
                   ))}
                 </div>
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent" />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent" />
                 <button
                   type="button"
-                  onClick={() =>
-                    setActiveFactorySlide((current) =>
-                      (current + factorySlides.length - 1) % factorySlides.length
-                    )
-                  }
+                  onClick={() => goToFactorySlide(currentFactorySlide - 1)}
                   aria-label="Previous factory fabrication image"
-                  className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/30 bg-slate-950/70 p-2 text-white shadow-lg transition hover:bg-slate-950"
+                  className="absolute left-2 sm:left-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/30 bg-slate-950/70 p-2 text-white shadow-lg transition hover:bg-slate-950 active:scale-95"
                 >
                   <ChevronLeft className="h-5 w-5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveFactorySlide((current) => (current + 1) % factorySlides.length)}
+                  onClick={() => goToFactorySlide(currentFactorySlide + 1)}
                   aria-label="Next factory fabrication image"
-                  className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/30 bg-slate-950/70 p-2 text-white shadow-lg transition hover:bg-slate-950"
+                  className="absolute right-2 sm:right-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/30 bg-slate-950/70 p-2 text-white shadow-lg transition hover:bg-slate-950 active:scale-95"
                 >
                   <ChevronRight className="h-5 w-5" aria-hidden="true" />
                 </button>
+                <span className="absolute top-3 right-3 z-10 rounded-full bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono font-semibold text-emerald-300 border border-emerald-400/30">
+                  {currentFactorySlide + 1} / {factorySlides.length}
+                </span>
               </div>
 
-              <div className="absolute bottom-4 left-4 right-4 p-4 rounded-xl bg-slate-900/85 backdrop-blur-md border border-slate-700/80">
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="font-bold text-white uppercase tracking-wider">
+              {/* Caption + dots live outside the image so the photo is never covered on small screens */}
+              <div className="relative z-10 border-t border-slate-700/70 bg-slate-900/95 px-4 py-3.5 sm:px-5 sm:py-4">
+                <div className="flex items-center justify-between gap-3 text-xs mb-1">
+                  <span className="font-bold text-white uppercase tracking-wider truncate">
                     {factorySlides[currentFactorySlide].title}
                   </span>
-                  <span className="text-emerald-400 font-mono font-semibold">
+                  <span className="text-emerald-400 font-mono font-semibold shrink-0 text-[10px] sm:text-xs">
                     {websiteCms?.heroCardSubtitle || 'Factory Fabrication'}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-300">{factorySlides[currentFactorySlide].caption}</p>
-                <div className="mt-2 flex items-center justify-between">
+                <p className="text-[11px] sm:text-xs leading-snug text-slate-300 line-clamp-2">
+                  {factorySlides[currentFactorySlide].caption}
+                </p>
+                <div className="mt-2.5 flex items-center justify-between">
                   <span className="text-[10px] font-mono text-slate-400">
-                    {currentFactorySlide + 1} / {factorySlides.length}
+                    Slide {currentFactorySlide + 1} of {factorySlides.length}
                   </span>
                   <div className="flex items-center gap-1.5" aria-label="Choose factory fabrication image">
                     {factorySlides.map((slide, index) => (
                       <button
                         key={slide.src}
                         type="button"
-                        onClick={() => setActiveFactorySlide(index)}
+                        onClick={() => goToFactorySlide(index)}
                         aria-label={`Show ${slide.title} image`}
                         aria-pressed={index === currentFactorySlide}
-                        className={`h-2 rounded-full transition-all ${
-                          index === currentFactorySlide
-                            ? 'w-6 bg-emerald-400'
-                            : 'w-2 bg-white/40 hover:bg-white/70'
-                        }`}
+                        className={`h-2 rounded-full transition-all ${index === currentFactorySlide ? 'w-6 bg-emerald-400' : 'w-2 bg-white/40 hover:bg-white/70'}`}
                       />
                     ))}
                   </div>
@@ -443,7 +472,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </section>
 
       {/* Compact Trust Strip */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 -mt-10 relative z-20">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 -mt-6 relative z-20">
         <div className="grid grid-cols-1 sm:grid-cols-3 rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
           {[
             { Icon: Award, title: 'AISI 304 Food-Grade', detail: 'Prime stainless steel' },
@@ -892,7 +921,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <section className="max-w-7xl mx-auto px-4 sm:px-6">
         <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 text-white p-8 sm:p-10 space-y-8 shadow-xl border border-slate-800">
           <div className="flex flex-col md:flex-row items-center justify-between gap-6">
-            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 text-center sm:text-left">
+            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 text-center sm:text-left min-w-0 max-w-full">
               <CinematicLogo3D pageKey="home" sectionKey="footer.logo" size="md" variant="white" className="shrink-0" />
               <div className="space-y-2">
                 <CinematicHeading
@@ -910,29 +939,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center md:justify-end gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-center md:justify-end gap-2.5 min-w-0 max-w-full">
               <a
                 href={toTelHref(settings.phone)}
-                className="kk-3d-btn px-4 py-2.5 bg-white text-slate-900 font-bold rounded-xl hover:bg-slate-100 flex items-center gap-2 text-xs"
+                className="kk-3d-btn px-4 py-2.5 bg-white text-slate-900 font-bold rounded-xl hover:bg-slate-100 flex items-center gap-2 text-xs max-w-full"
               >
-                <PhoneCall className="w-4 h-4 text-emerald-600" />
+                <PhoneCall className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span className="font-mono">{settings.phone}</span>
               </a>
               {settings.altPhone && (
                 <a
                   href={toTelHref(settings.altPhone)}
-                  className="kk-3d-btn px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white font-bold rounded-xl border border-white/25 flex items-center gap-2 text-xs"
+                  className="kk-3d-btn px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white font-bold rounded-xl border border-white/25 flex items-center gap-2 text-xs max-w-full"
                 >
-                  <PhoneCall className="w-4 h-4 text-emerald-400" />
+                  <PhoneCall className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="font-mono">{settings.altPhone}</span>
                 </a>
               )}
               <a
                 href={toMailtoHref(settings.email)}
-                className="kk-3d-btn px-4 py-2.5 bg-blue-800/80 hover:bg-blue-700 text-white font-bold rounded-xl border border-blue-400/40 flex items-center gap-2 text-xs"
+                className="kk-3d-btn px-4 py-2.5 bg-blue-800/80 hover:bg-blue-700 text-white font-bold rounded-xl border border-blue-400/40 flex items-center gap-2 text-xs max-w-full min-w-0"
               >
-                <Mail className="w-4 h-4 text-blue-300" />
-                <span>{settings.email}</span>
+                <Mail className="w-4 h-4 text-blue-300 shrink-0" />
+                <span className="min-w-0 break-all">{settings.email}</span>
               </a>
             </div>
           </div>

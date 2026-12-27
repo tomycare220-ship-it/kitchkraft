@@ -13,6 +13,8 @@
  * This script NEVER writes to data/kitchkraft_db.json and NEVER touches a live DB.
  * It only extracts a historical snapshot into the ignored backups/ folder.
  */
+
+
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

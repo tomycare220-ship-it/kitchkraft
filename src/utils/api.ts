@@ -3534,6 +3534,7 @@ export const api = {
     payload: {
       paymentMethodKey: CentralPaymentMethodKey;
       utrReference: string;
+      requestedAmount?: number;
       screenshotUrl?: string;
       paymentDate?: string;
       remarks?: string;
@@ -3549,7 +3550,10 @@ export const api = {
     return data.transaction;
   },
 
-  async createOrderRazorpayOrder(orderId: string): Promise<{
+  async createOrderRazorpayOrder(
+    orderId: string,
+    requestedAmount?: number
+  ): Promise<{
     transaction: CentralPaymentTransaction;
     razorpayOrderId: string;
     keyId: string;
@@ -3561,6 +3565,7 @@ export const api = {
     const res = await fetch(`/api/payments/orders/${encodeURIComponent(orderId)}/razorpay-order`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(requestedAmount !== undefined ? { requestedAmount } : {}),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to initialize Razorpay checkout');

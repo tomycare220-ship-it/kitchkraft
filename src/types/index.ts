@@ -394,7 +394,13 @@ export interface OrderRealtimeEvent {
     | 'payment:rejected'
     | 'payment:submitted'
     | 'invoice:updated'
-    | 'delivery:updated';
+    | 'delivery:updated'
+    // Administration, staff, inventory & catalogue change events (staff-scoped)
+    | 'staff:updated'
+    | 'administration:updated'
+    | 'product:updated'
+    | 'stock:updated'
+    | 'catalogue:updated';
   order?: Order;
   invoice?: Invoice;
   statusEntry?: OrderStatusHistoryEntry;

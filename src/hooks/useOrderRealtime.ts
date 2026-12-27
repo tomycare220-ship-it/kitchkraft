@@ -87,14 +87,21 @@ export function useOrderRealtime({ enabled, onEvent, onReconnect }: UseOrderReal
             ws?.close();
             return;
           }
+          const isAdminEvent =
+            data.type === 'staff:updated' ||
+            data.type === 'administration:updated' ||
+            data.type === 'product:updated' ||
+            data.type === 'stock:updated' ||
+            data.type === 'catalogue:updated';
           if (
             data &&
             typeof data.type === 'string' &&
-            (data.type.startsWith('order:') ||
-              data.type.startsWith('payment:') ||
-              data.type.startsWith('invoice:') ||
-              data.type.startsWith('delivery:')) &&
-            (data.order || data.invoice)
+            (isAdminEvent ||
+              ((data.type.startsWith('order:') ||
+                data.type.startsWith('payment:') ||
+                data.type.startsWith('invoice:') ||
+                data.type.startsWith('delivery:')) &&
+                (data.order || data.invoice)))
           ) {
             setLastEventAt(data.timestamp || new Date().toISOString());
             onEventRef.current(data as OrderRealtimeEvent);

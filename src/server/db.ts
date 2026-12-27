@@ -256,6 +256,7 @@ import { validateSignatureDataUrlStrict } from '../utils/signatureValidation.ts'
 import {
   calculateDepositSummary,
   resolveInvoiceDepositFields,
+  roundCurrency,
   validateDepositAmount,
 } from '../utils/invoiceDeposit.ts';
 import {
@@ -334,6 +335,7 @@ import {
 } from '../utils/industrialMachineryMigration.ts';
 import { formatDocumentNumber, getCurrentFinancialYear } from '../utils/numbering.ts';
 import { processPaymentVerification } from '../utils/payment-rules.ts';
+import { deriveOrderPaymentFacts } from '../utils/paymentSync.ts';
 import { migrateLegacyCompanySettings } from '../utils/companyProfile.ts';
 import {
   DEFAULT_WHATSAPP_CHAT_SETTINGS,
@@ -829,6 +831,8 @@ class PersistentDatabase {
       },
       // Auto-generate a Tax Invoice for an approved order that has none yet.
       generateInvoiceForOrder: (order, actorName) => this.generateInvoiceForOrder(order, actorName),
+      // Synchronous Tax Invoice backfill for already-paid orders during boot reconciliation.
+      backfillInvoiceForPaidOrder: (order, actorName) => this.backfillInvoiceForPaidOrder(order, actorName),
       // Publish realtime events to every dashboard whenever the ledger changes.
       onLedgerChange: ({ kind, transaction, order, invoice, actorName }) => {
         const ownerEmail =
@@ -1304,15 +1308,30 @@ class PersistentDatabase {
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
         this.centralPayments.reconcileRazorpayModeOnStartup();
+        // Repair historical payment-status drift (Admin showed Payment Confirmed while
+        // the Accounts Invoice section, customer payment history, receipts and delivery
+        // views still showed Pending). Idempotent: every status is re-derived from the
+        // verified transaction ledger without touching amounts, GST, numbers or dates.
+        const ledgerRepair = this.runLedgerReconciliationOnBoot();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
         await this.cinematicVideos.ensureInitialized();
         await this.persist();
+        if (
+          ledgerRepair.reconciledOrders > 0 ||
+          ledgerRepair.reconciledInvoices > 0 ||
+          ledgerRepair.backfilledTransactions > 0
+        ) {
+          console.log(
+            `[DB] Ledger reconciliation repaired ${ledgerRepair.reconciledOrders} order(s), ${ledgerRepair.reconciledInvoices} invoice(s) and backfilled ${ledgerRepair.backfilledTransactions} verified receipt row(s).`
+          );
+        }
       } else {
         this.migrateAdminRoleAccounts();
         this.migrateInquiryEmailRecipient();
         this.ensureTestimonialsHydrated();
         this.hydrateOrderTrackingFields();
         this.centralPayments.reconcileRazorpayModeOnStartup();
+        this.runLedgerReconciliationOnBoot();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
         await this.cinematicVideos.ensureInitialized();
         await this.persist();
@@ -1596,6 +1615,23 @@ class PersistentDatabase {
           };
         }
       }
+    }
+  }
+
+  /**
+   * Idempotent boot-time repair of payment status drift between the order flag,
+   * the invoice section and the customer payment/receipt sections.
+   */
+  private runLedgerReconciliationOnBoot(): {
+    reconciledOrders: number;
+    reconciledInvoices: number;
+    backfilledTransactions: number;
+  } {
+    try {
+      return this.centralPayments.reconcileAllFromLedger();
+    } catch (err) {
+      console.error('[DB] Ledger reconciliation skipped:', err);
+      return { reconciledOrders: 0, reconciledInvoices: 0, backfilledTransactions: 0 };
     }
   }
 
@@ -2972,6 +3008,26 @@ class PersistentDatabase {
 
   // --- Orders ---
   public getOrders(): Order[] {
+    // Re-derive payment + delivery facts from the verified ledger on every read so
+    // Admin, Accounts, Sales Manager and Customer views can never display a stale
+    // "Pending" status for a payment that was already confirmed.
+    for (const order of this.data.orders || []) {
+      const linkedTx = (this.data.centralPaymentTransactions || []).filter((t) => t.orderId === order.id);
+      if (linkedTx.length > 0 || order.paymentStatus === 'Approved') {
+        try {
+          const facts = deriveOrderPaymentFacts(order, linkedTx);
+          if (facts.isFullyPaid && order.paymentStatus !== 'Approved') order.paymentStatus = 'Approved';
+          if (
+            facts.isFullyPaid &&
+            ['Pending Payment', 'Payment Submitted', 'Payment Under Review', 'Payment Rejected'].includes(order.orderStatus)
+          ) {
+            order.orderStatus = 'Confirmed';
+          }
+        } catch {
+          // Never let a derived read break order listing.
+        }
+      }
+    }
     return this.data.orders;
   }
 
@@ -3129,7 +3185,10 @@ class PersistentDatabase {
     }
 
     const now = new Date().toISOString();
-    order.orderStatus = ruleResult.newOrderStatus;
+    // Payment and delivery are independent tracks: approving a payment must NEVER
+    // pull an already Dispatched / Delivered order back to "Processing".
+    const deliveryLocked = ['Dispatched', 'Delivered'].includes(order.orderStatus);
+    order.orderStatus = deliveryLocked && action === 'approve' ? order.orderStatus : ruleResult.newOrderStatus;
     order.paymentStatus = ruleResult.newPaymentStatus;
     order.updatedAt = now;
 
@@ -3219,6 +3278,11 @@ class PersistentDatabase {
       order.deliveryStatus = 'Dispatched';
     } else if (status === 'Delivered') {
       order.deliveryStatus = 'Delivered';
+      order.deliveredAt = order.deliveredAt || now;
+      order.deliveredBy = adminName;
+    } else if (status === 'Cancelled') {
+      order.cancelledAt = now;
+      order.cancelledBy = adminName;
     }
 
     // Keep any linked Delivery Challan in step with the dispatch/delivery event.
@@ -3381,23 +3445,39 @@ class PersistentDatabase {
 
   // --- Invoices ---
   private normalizeInvoiceDepositRecord(inv: Invoice): Invoice {
+    // Verified ledger payments (paidAmount) and the legacy deposit amount both
+    // represent money received. Previously only depositAmount fed the derived
+    // payment status, so an invoice with paidAmount > 0 could still read
+    // "Payment Pending". Use the effective received amount.
+    const paidAmount = Number(inv.paidAmount || 0);
+    const depositAmount = Number(inv.depositAmount ?? inv.deposit_amount ?? 0);
+    const received = Math.max(Number.isFinite(paidAmount) ? paidAmount : 0, Number.isFinite(depositAmount) ? depositAmount : 0);
+    // A cancelled invoice keeps its historical payment snapshot untouched -
+    // never flip its payment status based on derived amounts.
+    if (inv.status === 'Cancelled') {
+      return inv;
+    }
     const summary = resolveInvoiceDepositFields(inv);
+    const derivedStatus = calculateDepositSummary(inv.grandTotal, received).paymentStatus;
+    const effectiveStatus = derivedStatus;
+    const effectiveDeposit = Math.min(Number(inv.grandTotal) || 0, received);
+    const effectiveRemaining = roundCurrency(Math.max(0, (Number(inv.grandTotal) || 0) - effectiveDeposit));
     if (
-      inv.depositAmount === summary.depositAmount &&
-      inv.remainingBalance === summary.remainingBalance &&
-      inv.paymentStatus === summary.paymentStatus &&
-      inv.deposit_amount === summary.depositAmount &&
-      inv.remaining_balance === summary.remainingBalance &&
-      inv.payment_status === summary.paymentStatus
+      inv.depositAmount === effectiveDeposit &&
+      inv.remainingBalance === effectiveRemaining &&
+      inv.paymentStatus === effectiveStatus &&
+      inv.deposit_amount === effectiveDeposit &&
+      inv.remaining_balance === effectiveRemaining &&
+      inv.payment_status === effectiveStatus
     ) {
       return inv;
     }
-    inv.depositAmount = summary.depositAmount;
-    inv.remainingBalance = summary.remainingBalance;
-    inv.paymentStatus = summary.paymentStatus;
-    inv.deposit_amount = summary.depositAmount;
-    inv.remaining_balance = summary.remainingBalance;
-    inv.payment_status = summary.paymentStatus;
+    inv.depositAmount = effectiveDeposit;
+    inv.remainingBalance = effectiveRemaining;
+    inv.paymentStatus = effectiveStatus;
+    inv.deposit_amount = effectiveDeposit;
+    inv.remaining_balance = effectiveRemaining;
+    inv.payment_status = effectiveStatus;
     return inv;
   }
 
@@ -3488,6 +3568,25 @@ class PersistentDatabase {
     });
     const nowIso = new Date().toISOString();
 
+    // Derive the opening invoice payment state from the verified ledger (or the
+    // legacy approved flag for pre-ledger orders) so a Tax Invoice generated for
+    // an already-confirmed payment never starts out as "Payment Pending".
+    const orderTx = (this.data.centralPaymentTransactions || []).filter((t) => t.orderId === order.id);
+    const ledgerVerified = orderTx
+      .filter((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected')
+      .reduce((sum, t) => sum + Math.max(0, (t.amount || 0) - (t.refundedAmount || 0)), 0);
+    const legacyApproved = order.paymentStatus === 'Approved' ? order.netPayable : 0;
+    const paidOnGeneration = Math.min(
+      order.netPayable,
+      roundCurrency(Math.max(ledgerVerified, legacyApproved))
+    );
+    const openingPaymentStatus =
+      paidOnGeneration >= order.netPayable - 0.01
+        ? 'Fully Paid'
+        : paidOnGeneration > 0
+        ? 'Partially Paid'
+        : 'Payment Pending';
+
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       invoiceNumber,
@@ -3532,16 +3631,21 @@ class PersistentDatabase {
       freightCharges: order.shippingCharge,
       roundOff: Number((order.netPayable - order.grossAmount).toFixed(2)),
       grandTotal: order.netPayable,
-      depositAmount: 0,
-      remainingBalance: order.netPayable,
-      paymentStatus: 'Payment Pending',
-      deposit_amount: 0,
-      remaining_balance: order.netPayable,
-      payment_status: 'Payment Pending',
+      depositAmount: paidOnGeneration,
+      remainingBalance: Math.max(0, roundCurrency(order.netPayable - paidOnGeneration)),
+      paymentStatus: openingPaymentStatus,
+      deposit_amount: paidOnGeneration,
+      remaining_balance: Math.max(0, roundCurrency(order.netPayable - paidOnGeneration)),
+      payment_status: openingPaymentStatus,
       depositAuditHistory: [],
       amountInWords: '',
-      status: order.paymentStatus === 'Approved' ? 'Paid' : 'Unpaid',
-      paidAmount: order.paymentStatus === 'Approved' ? order.netPayable : 0,
+      status:
+        openingPaymentStatus === 'Fully Paid'
+          ? 'Paid'
+          : openingPaymentStatus === 'Partially Paid'
+          ? 'Partially Paid'
+          : 'Unpaid',
+      paidAmount: paidOnGeneration,
       createdAt: nowIso,
       createdBy: actorName,
       updatedAt: nowIso,
@@ -3578,6 +3682,134 @@ class PersistentDatabase {
     this.data.invoices.unshift(invoice);
     await this.addAuditLog(actorName, 'Accounts', 'INVOICE_GENERATED', 'Invoice', invoice.id, `Generated Tax Invoice ${invoiceNumber} for Order ${order.orderNumber}`);
     await this.persist();
+    return invoice;
+  }
+
+  /**
+   * Synchronous Tax Invoice backfill used only by ledger reconciliation for an
+   * already-paid order that has no invoice (e.g. a payment confirmed through a
+   * legacy route before an invoice was generated). Mirrors generateInvoiceForOrder
+   * but skips QR generation so it can run inside a synchronous boot repair.
+   */
+  public backfillInvoiceForPaidOrder(order: Order, actorName = 'System Reconciliation'): Invoice | null {
+    if (this.data.invoices.some((i) => i.orderId === order.id)) return null;
+    const invoiceNumber = this.nextFormattedDocumentNumber('invoice');
+    const settings = this.data.settings;
+    const bank = pickBankAccount(this.data.bankAccounts, 'invoice', undefined, settings);
+    const nowIso = new Date().toISOString();
+    const orderTx = (this.data.centralPaymentTransactions || []).filter((t) => t.orderId === order.id);
+    const ledgerVerified = orderTx
+      .filter((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected')
+      .reduce((sum, t) => sum + Math.max(0, (t.amount || 0) - (t.refundedAmount || 0)), 0);
+    const legacyApproved = order.paymentStatus === 'Approved' ? order.netPayable : 0;
+    const paidOnGeneration = Math.min(order.netPayable, roundCurrency(Math.max(ledgerVerified, legacyApproved)));
+    const openingPaymentStatus =
+      paidOnGeneration >= order.netPayable - 0.01
+        ? 'Fully Paid'
+        : paidOnGeneration > 0
+        ? 'Partially Paid'
+        : 'Payment Pending';
+    const invoice: Invoice = {
+      id: `inv-${Date.now()}-backfill`,
+      invoiceNumber,
+      invoiceDate: (order.confirmedAt || order.createdAt || nowIso).split('T')[0],
+      invoiceTime: new Date(order.confirmedAt || order.createdAt || nowIso).toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      dueDate: nowIso.split('T')[0],
+      orderId: order.id,
+      customerName: order.customer.fullName,
+      companyName: order.customer.companyName || '',
+      email: order.customer.email,
+      phone: order.customer.phone,
+      billingAddress: `${order.customer.street}, ${order.customer.city}, ${order.customer.state} - ${order.customer.pinCode}`,
+      shippingAddress: `${order.customer.street}, ${order.customer.city}, ${order.customer.state} - ${order.customer.pinCode}`,
+      gstin: order.customer.gstin,
+      placeOfSupply: `${order.customer.state}`,
+      stateName: order.customer.state,
+      stateCode: resolveStateCode(order.customer.state),
+      isInterState: order.igstAmount > 0,
+      taxMode: order.igstAmount > 0 ? 'igst' : 'cgst_sgst',
+      items: order.items.map((i, idx) => ({
+        sNo: idx + 1,
+        productId: i.productId,
+        description: `${i.name} (Model: ${i.modelNumber})`,
+        sku: i.sku,
+        hsnCode: i.hsnCode,
+        quantity: i.quantity,
+        unit: 'Nos',
+        rate: i.unitPrice,
+        discountAmount: 0,
+        taxableValue: i.totalTaxable,
+        gstRate: i.gstRate,
+        cgstAmount: order.igstAmount > 0 ? 0 : i.totalGst / 2,
+        sgstAmount: order.igstAmount > 0 ? 0 : i.totalGst / 2,
+        igstAmount: order.igstAmount > 0 ? i.totalGst : 0,
+        totalAmount: i.totalAmount,
+      })),
+      taxableTotal: order.taxableAmount,
+      cgstTotal: order.cgstAmount,
+      sgstTotal: order.sgstAmount,
+      igstTotal: order.igstAmount,
+      totalGst: order.totalGst,
+      freightCharges: order.shippingCharge,
+      roundOff: Number((order.netPayable - order.grossAmount).toFixed(2)),
+      grandTotal: order.netPayable,
+      depositAmount: paidOnGeneration,
+      remainingBalance: Math.max(0, roundCurrency(order.netPayable - paidOnGeneration)),
+      paymentStatus: openingPaymentStatus,
+      deposit_amount: paidOnGeneration,
+      remaining_balance: Math.max(0, roundCurrency(order.netPayable - paidOnGeneration)),
+      payment_status: openingPaymentStatus,
+      depositAuditHistory: [],
+      amountInWords: '',
+      status:
+        openingPaymentStatus === 'Fully Paid'
+          ? 'Paid'
+          : openingPaymentStatus === 'Partially Paid'
+          ? 'Partially Paid'
+          : 'Unpaid',
+      paidAmount: paidOnGeneration,
+      paymentDate: (orderTx.find((t) => t.paymentStatus === 'Paid')?.paymentDate) || undefined,
+      paymentReference:
+        orderTx.find((t) => t.paymentStatus === 'Paid')?.utrReference || order.paymentProof?.utrNumber,
+      createdAt: nowIso,
+      createdBy: actorName,
+      updatedAt: nowIso,
+      updatedBy: actorName,
+      bankDetails: bank
+        ? {
+            bankName: bank.bankName,
+            accountHolder: bank.accountHolder,
+            accountNumber: bank.accountNumber,
+            ifscCode: bank.ifscCode,
+            branch: bank.branch,
+            upiId: bank.upiId,
+            qrCodeUrl: bank.qrCodeUrl,
+          }
+        : {
+            bankName: settings.bankName,
+            accountHolder: settings.accountHolder,
+            accountNumber: settings.accountNumber,
+            ifscCode: settings.ifscCode,
+            branch: settings.branch,
+            upiId: settings.upiId,
+          },
+      selectedBankId: bank?.id,
+      linkedChallanIds: [],
+    };
+    this.data.invoices.unshift(invoice);
+    this.data.auditLogs.unshift({
+      id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      timestamp: nowIso,
+      actorName,
+      actorRole: 'System',
+      action: 'INVOICE_GENERATED',
+      entityType: 'Invoice',
+      entityId: invoice.id,
+      details: `Backfilled Tax Invoice ${invoiceNumber} for already-paid Order ${order.orderNumber} during ledger reconciliation.`,
+    } as any);
     return invoice;
   }
 
@@ -7527,11 +7759,26 @@ class PersistentDatabase {
       );
     }
 
-    // Confirmed payment ledger is kept strictly separate from the document depositAmount field to avoid double-counting.
+    // Confirmed payment ledger is applied to the single received-amount field
+    // (paidAmount) and mirrored into the derived deposit / payment status fields.
     inv.paidAmount = Number((currentConfirmedPaid + amt).toFixed(2));
     inv.paymentDate = payment.date || new Date().toISOString().split('T')[0];
     inv.paymentReference = payment.utrOrRef;
-    inv.status = inv.paidAmount >= inv.grandTotal - 0.005 ? 'Paid' : 'Partially Paid';
+    const depositSummary = calculateDepositSummary(inv.grandTotal, inv.paidAmount);
+    inv.depositAmount = depositSummary.depositAmount;
+    inv.deposit_amount = depositSummary.depositAmount;
+    inv.remainingBalance = depositSummary.remainingBalance;
+    inv.remaining_balance = depositSummary.remainingBalance;
+    inv.paymentStatus = depositSummary.paymentStatus;
+    inv.payment_status = depositSummary.paymentStatus;
+    inv.status =
+      depositSummary.paymentStatus === 'Fully Paid'
+        ? 'Paid'
+        : depositSummary.paymentStatus === 'Partially Paid'
+        ? 'Partially Paid'
+        : 'Unpaid';
+    inv.updatedAt = new Date().toISOString();
+    inv.updatedBy = actorName;
 
     const entry = await this.recordPaymentEntry(
       {

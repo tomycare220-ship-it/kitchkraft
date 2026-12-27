@@ -641,9 +641,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     refreshAllData();
   }, [refreshAllData]);
 
-  // Real-time WebSocket subscription for live order status & email updates across staff sessions
+  // Real-time WebSocket subscription for live order status, staff, product, stock & catalogue updates
   useOrderRealtime({
-    enabled: can('orders.view') || can('orders.manage') || can('payments.verify'),
+    enabled:
+      can('orders.view') ||
+      can('orders.manage') ||
+      can('payments.verify') ||
+      can('products.view') ||
+      can('products.manage') ||
+      can('inventory.manage') ||
+      can('admin_staff.view'),
     onEvent: (event) => {
       if (event.order) {
         setOrders((prev) => upsertOrderInList(prev, event.order!));
@@ -657,6 +664,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           next[idx] = inv;
           return next;
         });
+      }
+      // Staff / administration changes: refresh the staff-dependent views.
+      if (event.type === 'staff:updated' || event.type === 'administration:updated') {
+        // AdministrationSuite listens to a global window event to re-fetch its own data.
+        try {
+          window.dispatchEvent(new CustomEvent('kk-admin-administration-refresh', { detail: event }));
+        } catch {
+          // ignore
+        }
+      }
+      // Product / stock / catalogue changes: refresh products, stock movements and metrics.
+      if (
+        event.type === 'product:updated' ||
+        event.type === 'stock:updated' ||
+        event.type === 'catalogue:updated'
+      ) {
+        if (can('products.view') || can('products.manage')) {
+          api
+            .getAdminProducts()
+            .then((fresh) => {
+              setProducts(fresh);
+              onProductsUpdatedRef.current?.(fresh.filter((p) => isProductPubliclyVisible(p)));
+            })
+            .catch(() => {});
+        }
+        if (can('inventory.manage') || can('products.view')) {
+          api.getStockMovements().then(setStockMovements).catch(() => {});
+        }
+        api.getMetrics().then((m) => m && setMetrics(m)).catch(() => {});
       }
       // A verified/rejected payment affects invoices, receipts, ledger metrics and
       // the payment dashboard - refresh those caches so nothing stays stale.
@@ -678,6 +714,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         api.getOrders().then(setOrders).catch(() => {});
         if (can('invoices.manage')) api.getInvoices().then(setInvoices).catch(() => {});
         bumpPaymentSyncTick();
+      }
+      if (can('products.view') || can('products.manage')) {
+        api.getAdminProducts().then(setProducts).catch(() => {});
       }
     },
   });

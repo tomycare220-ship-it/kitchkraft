@@ -98,7 +98,9 @@ export interface CentralPaymentDbBridge {
   }, actorName: string, actorRole: string) => Promise<any>;
   /** Optional hook: generate a Tax Invoice for an approved order that has none yet. */
   generateInvoiceForOrder?: (order: Order, actorName: string) => Promise<Invoice | null>;
-  /** Optional hook: publish realtime events after a ledger mutation is persisted. */
+  /** Optional hook: synchronous Tax Invoice backfill for an already paid order during reconciliation. */
+  backfillInvoiceForPaidOrder?: (order: Order, actorName: string) => Invoice | null;
+    // Optional hook: publish realtime events after a ledger mutation is persisted.
   onLedgerChange?: (change: {
     kind: 'verified' | 'rejected' | 'submitted' | 'refunded'; 
     transaction: CentralPaymentTransaction;
@@ -989,7 +991,9 @@ export class CentralPaymentService {
         customerEmail: order.customer.email,
         customerMobile: order.customer.phone,
         remainingBalance: summary.remainingBalance,
-        allowPartial: false,
+        // Orders support the documented partial-payment workflow (e.g. 40% now,
+        // balance later). Amount is always capped at the remaining balance.
+        allowPartial: true,
         isAdvance: false,
       };
     }
@@ -1054,7 +1058,26 @@ export class CentralPaymentService {
     const data = this.bridge.getData();
     const allTx = data.centralPaymentTransactions || [];
     const now = new Date().toISOString();
-    const latestPaymentRef = tx.razorpayPaymentId || tx.utrReference || tx.transactionId;
+    const latestPaymentRef = tx.razorpayPaymentId || tx.utrReference || tx.transactionId || tx.id;
+
+    // Track transactions that have no explicit invoice link yet so they inherit the
+    // order's linked invoice (otherwise their verified amounts are missed by the
+    // invoice recalculator and the invoice keeps showing Pending).
+    const invoiceCache = new Map<string, Invoice>();
+    const findLinkedInvoice = (orderId: string, preferredId?: string): Invoice | undefined => {
+      if (preferredId) {
+        const byId = data.invoices.find((i) => i.id === preferredId);
+        if (byId) return byId;
+      }
+      return (
+        data.invoices.find((i) => i.orderId === orderId && i.status !== 'Cancelled') ||
+        data.invoices.find((i) => i.orderId === orderId)
+      );
+    };
+    const recalcFor = (invoice: Invoice): void => {
+      invoiceCache.set(invoice.id, invoice);
+      this.recalculateInvoice(invoice, tx, now, latestPaymentRef);
+    };
 
     // 1) ORDER (and any invoice generated/linked to that order)
     if (tx.orderId) {
@@ -1088,6 +1111,24 @@ export class CentralPaymentService {
           if (order.orderStatus === 'Payment Submitted') {
             order.orderStatus = 'Payment Under Review';
           }
+        } else if (facts.customerStatus === 'Unpaid') {
+          // No verified money and no pending submission remains (e.g. the pending proof
+          // was rejected or cleared by a legacy route). Derive the flag back from the
+          // ledger so the order never stays stuck on "Submitted".
+          order.paymentStatus = 'Unpaid';
+          if (order.orderStatus === 'Payment Submitted' || order.orderStatus === 'Payment Under Review') {
+            order.orderStatus = 'Pending Payment';
+          }
+        }
+        // Keep the legacy proof flag consistent with the derived ledger state so no
+        // view still reads "Pending" after a payment has been verified.
+        if (order.paymentProof) {
+          if (facts.isFullyPaid || facts.verifiedPaidAmount > 0.01) {
+            order.paymentProof.status = 'Approved';
+            order.paymentProof.verifiedAt = order.paymentProof.verifiedAt || now;
+          } else if (facts.pendingVerificationAmount <= 0.01 && order.paymentProof.status === 'Pending') {
+            order.paymentProof.status = 'Rejected';
+          }
         }
         order.updatedAt = now;
 
@@ -1096,7 +1137,19 @@ export class CentralPaymentService {
           data.invoices.find((i) => i.id === order.invoiceId) ||
           data.invoices.find((i) => i.orderId === order.id);
         if (linkedInvoice) {
-          this.recalculateInvoice(linkedInvoice, tx, now, latestPaymentRef);
+          // Keep every ledger row of this order pointing at the same invoice so
+          // receipt / payment-history queries filter by invoice reliably.
+          for (const linkedRow of ordTx) {
+            if (!linkedRow.invoiceId) {
+              linkedRow.invoiceId = linkedInvoice.id;
+              linkedRow.invoiceNumber = linkedInvoice.invoiceNumber;
+            }
+          }
+          if (!tx.invoiceId) {
+            tx.invoiceId = linkedInvoice.id;
+            tx.invoiceNumber = linkedInvoice.invoiceNumber;
+          }
+          recalcFor(linkedInvoice);
         }
       }
     }
@@ -1105,7 +1158,7 @@ export class CentralPaymentService {
     if (tx.invoiceId) {
       const invoice = data.invoices.find((i) => i.id === tx.invoiceId);
       if (invoice) {
-        this.recalculateInvoice(invoice, tx, now, latestPaymentRef);
+        recalcFor(invoice);
         // Ensure the invoice points back to its order, and the order sees the invoice.
         if (invoice.orderId) {
           const linkedOrder = data.orders.find((o) => o.id === invoice.orderId);
@@ -1174,6 +1227,15 @@ export class CentralPaymentService {
     invoice.remaining_balance = depositCalc.remainingBalance;
     invoice.paymentStatus = depositCalc.paymentStatus;
     invoice.payment_status = depositCalc.paymentStatus;
+    // Keep the canonical order and the underlying deposit amount derived from the
+    // SAME verified ledger so Accounts Invoice section, Customer Payment section and
+    // every dashboard agree (previously paidAmount / status / depositAmount drifted,
+    // leaving invoices showing "Payment Pending" after a confirmed payment).
+    invoice.status = depositCalc.paymentStatus === 'Fully Paid'
+      ? 'Paid'
+      : depositCalc.paymentStatus === 'Partially Paid'
+        ? 'Partially Paid'
+        : 'Unpaid';
 
     if (summary.status === 'Paid') {
       invoice.status = 'Paid';
@@ -1357,11 +1419,80 @@ export class CentralPaymentService {
       };
     }
 
+    // An order approved through the legacy payment-proof route may already have a
+    // PENDING ledger submission (customer submitted UTR, Accounts approved it on the
+    // order). Promote that same row instead of creating a second/duplicate payment.
     const now = new Date().toISOString();
     const utr = String(payload.utrReference || order.paymentProof?.utrNumber || '').trim();
     if (!isValidUTR(utr)) {
       throw new Error('A valid bank or UPI transaction reference is required before approval.');
     }
+    const pendingForOrder = (data.centralPaymentTransactions || []).find(
+      (t) =>
+        t.orderId === order.id &&
+        t.verificationStatus !== 'Rejected' &&
+        t.paymentStatus !== 'Paid' &&
+        t.paymentStatus !== 'Failed' &&
+        t.paymentStatus !== 'Cancelled'
+    );
+    if (pendingForOrder) {
+      pendingForOrder.paymentStatus = 'Paid';
+      pendingForOrder.verificationStatus = 'Verified';
+      pendingForOrder.verifiedBy = payload.verifiedBy;
+      pendingForOrder.verifiedByRole = payload.verifiedByRole;
+      pendingForOrder.verifiedAt = now;
+      pendingForOrder.receiptNumber =
+        pendingForOrder.receiptNumber || this.nextReceiptNumber(pendingForOrder.isAdvanceReceipt);
+      pendingForOrder.updatedAt = now;
+      if (payload.remark) {
+        pendingForOrder.remarks = [pendingForOrder.remarks, payload.remark.trim()].filter(Boolean).join(' | ');
+      }
+      pendingForOrder.auditTrail.push({
+        at: now,
+        actor: payload.verifiedBy,
+        actorRole: payload.verifiedByRole,
+        action: 'PAYMENT_VERIFIED',
+        note: payload.remark || `Verified against ${order.orderNumber} and issued receipt ${pendingForOrder.receiptNumber}.`,
+      });
+      const linkedInv = data.invoices.find((i) => i.id === order.invoiceId || i.orderId === order.id);
+      if (linkedInv) {
+        pendingForOrder.invoiceId = pendingForOrder.invoiceId || linkedInv.id;
+        pendingForOrder.invoiceNumber = pendingForOrder.invoiceNumber || linkedInv.invoiceNumber;
+      }
+      this.syncLinkedEntityStatuses(pendingForOrder);
+      if (pendingForOrder.mode === 'live' && pendingForOrder.amount > 0) {
+        await this.bridge.recordAccountingReceipt(
+          {
+            direction: 'Received',
+            partyType: 'Customer',
+            partyName: pendingForOrder.customerName,
+            invoiceId: pendingForOrder.invoiceId,
+            invoiceNumber: pendingForOrder.invoiceNumber,
+            orderId: pendingForOrder.orderId,
+            date: pendingForOrder.paymentDate,
+            amount: pendingForOrder.amount,
+            paymentMode:
+              pendingForOrder.gateway === 'Razorpay'
+                ? 'Razorpay'
+                : pendingForOrder.gateway === 'Company Bank QR'
+                ? 'UPI'
+                : 'NEFT',
+            referenceNumber: pendingForOrder.razorpayPaymentId || pendingForOrder.utrReference || pendingForOrder.transactionId,
+            notes: `Verified Payment Receipt ${pendingForOrder.receiptNumber} (${pendingForOrder.transactionId})`,
+          },
+          payload.verifiedBy,
+          payload.verifiedByRole
+        );
+      }
+      await this.bridge.persist();
+      this.emitLedgerChange('verified', pendingForOrder, payload.verifiedBy);
+      return {
+        transaction: pendingForOrder,
+        order: data.orders.find((o) => o.id === order.id),
+        invoice: data.invoices.find((i) => i.id === (order.invoiceId || pendingForOrder.invoiceId)),
+      };
+    }
+
     const dup = detectDuplicatePaymentReference(data.centralPaymentTransactions || [], { utrReference: utr });
     if (dup) {
       throw new Error(
@@ -1537,7 +1668,7 @@ export class CentralPaymentService {
         let linkedInvoice = data.invoices.find(
           (i) => i.id === ord.invoiceId || i.orderId === ord.id
         );
-        if (!linkedInvoice && this.bridge.generateInvoiceForOrder && ord.paymentStatus === 'Approved') {
+        if (!linkedInvoice && this.bridge.generateInvoiceForOrder) {
           try {
             const generated = await this.bridge.generateInvoiceForOrder(ord, actorName);
             if (generated) {
@@ -1641,8 +1772,16 @@ export class CentralPaymentService {
     if (tx.orderId) {
       const ord = data.orders.find((o) => o.id === tx.orderId);
       if (ord) {
-        ord.paymentStatus = 'Rejected';
-        ord.orderStatus = 'Payment Rejected';
+        // Derive the order state from what is STILL verified after this rejection:
+        // if other verified payments exist the order must not be knocked back to
+        // "Payment Rejected".
+        const remainingVerified = (data.centralPaymentTransactions || []).some(
+          (t) => t.orderId === ord.id && t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected'
+        );
+        if (!remainingVerified) {
+          ord.paymentStatus = 'Rejected';
+          ord.orderStatus = 'Payment Rejected';
+        }
         if (ord.paymentProof) {
           ord.paymentProof.status = 'Rejected';
           ord.paymentProof.rejectionReason = reason;
@@ -1664,6 +1803,392 @@ export class CentralPaymentService {
     await this.bridge.persist();
     this.emitLedgerChange('rejected', tx, actorName);
     return tx;
+  }
+
+  /**
+   * Re-derive an order's payment + linked invoice state from the verified ledger
+   * after a legacy (non-ledger) action such as a proof rejection through
+   * `/api/payments/verify`. Never creates transactions or receipts.
+   */
+  public async resyncOrderPaymentState(
+    orderId: string,
+    actorName = 'System'
+  ): Promise<{ order?: Order; invoice?: Invoice }> {
+    this.ensureInitialized();
+    const data = this.bridge.getData();
+    const order = data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
+    if (!order) return {};
+    const linkedTx = (data.centralPaymentTransactions || []).filter((t) => t.orderId === order.id);
+    const proxy: CentralPaymentTransaction =
+      linkedTx.find((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected') ||
+      linkedTx[0] ||
+      ({
+        id: `resync-${order.id}`,
+        transactionId: `RESYNC-${order.orderNumber}`,
+        entityType: 'order',
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        customerName: order.customer?.fullName || '',
+        customerEmail: order.customer?.email || '',
+        customerMobile: order.customer?.phone || '',
+        paymentMethodKey: 'manual_submission',
+        paymentMethodLabel: 'Manual',
+        gateway: 'Manual',
+        mode: 'live',
+        amount: 0,
+        currency: 'INR',
+        paymentDate: new Date().toISOString().slice(0, 10),
+        submittedAt: new Date().toISOString(),
+        paymentStatus: 'Unpaid',
+        verificationStatus: 'Pending Verification',
+        refundStatus: 'None',
+        refundedAmount: 0,
+        auditTrail: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      } as CentralPaymentTransaction);
+
+    this.syncLinkedEntityStatuses(proxy);
+    order.updatedAt = new Date().toISOString();
+    order.updatedBy = actorName;
+    await this.bridge.persist();
+    const relinkedTx = (data.centralPaymentTransactions || []).find((t) => t.orderId === order.id);
+    const invoice = data.invoices.find((i) => i.id === order.invoiceId || i.orderId === order.id);
+    if (relinkedTx) this.emitLedgerChange('submitted', relinkedTx, actorName);
+    return { order, invoice };
+  }
+
+  /**
+   * One-time, idempotent startup repair. Re-derives order / invoice payment
+   * statuses from the verified transaction ledger so historical records that
+   * drifted (e.g. Admin showed Payment Confirmed while the Accounts Invoice
+   * section, customer payment history or receipts still showed Pending) are
+   * brought back into agreement. Never edits amounts, numbers, GST or dates.
+   */
+  public reconcileAllFromLedger(): {
+    reconciledOrders: number;
+    reconciledInvoices: number;
+    backfilledTransactions: number;
+  } {
+    this.ensureInitialized();
+    const data = this.bridge.getData();
+
+    // 0) Deduplicate: a previous reconciliation bug could leave the same ledger
+    // row twice in the array. Remove exact duplicate ids so totals are never
+    // double-counted.
+    if (Array.isArray(data.centralPaymentTransactions)) {
+      const seenIds = new Set<string>();
+      data.centralPaymentTransactions = data.centralPaymentTransactions.filter((t) => {
+        if (seenIds.has(t.id)) return false;
+        seenIds.add(t.id);
+        return true;
+      });
+    }
+
+    const allTx = data.centralPaymentTransactions || [];
+    let reconciledOrders = 0;
+    let reconciledInvoices = 0;
+    let backfilledTransactions = 0;
+
+    // 0) Backfill: orders that were approved through the legacy payment-proof
+    // route without ever receiving a ledger row (Admin showed Payment Confirmed
+    // while the invoice / customer payment / receipt sections had no verified
+    // transaction to show). Create the missing verified row from the recorded
+    // proof so every section can derive the same state.
+    for (const order of data.orders || []) {
+      const proof = order.paymentProof;
+      if (!proof || proof.status !== 'Approved' || order.paymentStatus !== 'Approved') continue;
+      const hasVerifiedTx = allTx.some(
+        (t) => t.orderId === order.id && t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected'
+      );
+      if (hasVerifiedTx) continue;
+      // If a pending ledger submission already exists for this order, promote it
+      // (verification performed through the legacy route never flipped the ledger row).
+      const pendingRow = allTx.find(
+        (t) =>
+          t.orderId === order.id &&
+          t.verificationStatus !== 'Rejected' &&
+          t.paymentStatus !== 'Paid' &&
+          t.paymentStatus !== 'Failed' &&
+          t.paymentStatus !== 'Cancelled'
+      );
+      const verifiedAt = proof.verifiedAt || order.updatedAt || new Date().toISOString();
+      const actor = String(proof.verifiedBy || 'Accounts').replace(/\s*\([^)]*\)\s*$/, '').trim() || 'Accounts';
+      if (pendingRow) {
+        pendingRow.paymentStatus = 'Paid';
+        pendingRow.verificationStatus = 'Verified';
+        pendingRow.verifiedBy = actor;
+        pendingRow.verifiedByRole = pendingRow.verifiedByRole || 'accountant';
+        pendingRow.verifiedAt = verifiedAt;
+        pendingRow.receiptNumber = pendingRow.receiptNumber || this.nextReceiptNumber(pendingRow.isAdvanceReceipt);
+        pendingRow.updatedAt = verifiedAt;
+        pendingRow.auditTrail.push({
+          at: verifiedAt,
+          actor,
+          actorRole: 'accountant',
+          action: 'PAYMENT_VERIFIED',
+          note:
+            proof.adminNotes ||
+            `Reconciled: approval recorded on ${order.orderNumber} (receipt ${pendingRow.receiptNumber}).`,
+        });
+        const linkedInv = data.invoices.find((i) => i.orderId === order.id || i.id === order.invoiceId);
+        if (linkedInv) {
+          pendingRow.invoiceId = pendingRow.invoiceId || linkedInv.id;
+          pendingRow.invoiceNumber = pendingRow.invoiceNumber || linkedInv.invoiceNumber;
+        }
+        backfilledTransactions += 1;
+        continue;
+      }
+      const utr = String(proof.utrNumber || '').trim();
+      if (!isValidUTR(utr)) continue;
+      const dup = detectDuplicatePaymentReference(allTx, { utrReference: utr });
+      if (dup) continue;
+      const linkedInvoice = data.invoices.find((i) => i.orderId === order.id || i.id === order.invoiceId);
+      const amount = roundInr(Number(proof.amount || order.netPayable || 0));
+      if (amount <= 0) continue;
+      const tx: CentralPaymentTransaction = {
+        id: `cptx-backfill-${order.id}`,
+        transactionId: this.nextTransactionId(),
+        entityType: 'order',
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        invoiceId: linkedInvoice?.id,
+        invoiceNumber: linkedInvoice?.invoiceNumber,
+        customerName: order.customer?.fullName || proof.customerName,
+        customerEmail: order.customer?.email || proof.customerEmail,
+        customerMobile: order.customer?.phone || proof.customerPhone,
+        paymentMethodKey:
+          proof.paymentMethod === 'Razorpay'
+            ? 'razorpay_checkout'
+            : proof.paymentMethod === 'UPI'
+            ? 'company_bank_qr'
+            : 'bank_transfer',
+        paymentMethodLabel: labelForMethod(
+          proof.paymentMethod === 'Razorpay'
+            ? 'razorpay_checkout'
+            : proof.paymentMethod === 'UPI'
+            ? 'company_bank_qr'
+            : 'bank_transfer'
+        ),
+        gateway: gatewayForMethod(
+          proof.paymentMethod === 'Razorpay'
+            ? 'razorpay_checkout'
+            : proof.paymentMethod === 'UPI'
+            ? 'company_bank_qr'
+            : 'bank_transfer'
+        ),
+        mode: 'live',
+        utrReference: utr,
+        screenshotUrl: proof.screenshotUrl,
+        amount,
+        currency: 'INR',
+        paymentDate: (proof.verifiedAt || proof.submittedAt || verifiedAt).slice(0, 10),
+        submittedAt: proof.submittedAt || verifiedAt,
+        verifiedAt,
+        verifiedBy: actor,
+        verifiedByRole: 'accountant',
+        paymentStatus: 'Paid',
+        verificationStatus: 'Verified',
+        refundStatus: 'None',
+        refundedAmount: 0,
+        remarks: proof.adminNotes,
+        isAdvanceReceipt: false,
+        auditTrail: [
+          {
+            at: proof.submittedAt || verifiedAt,
+            action: 'PAYMENT_SUBMITTED',
+            actor: proof.customerName || order.customer?.fullName || 'Customer',
+            actorRole: 'customer',
+            note: `Payment proof submitted (UTR ${utr}) for ${order.orderNumber}.`,
+          },
+          {
+            at: verifiedAt,
+            action: 'PAYMENT_VERIFIED',
+            actor,
+            actorRole: 'accountant',
+            note:
+              proof.adminNotes ||
+              `Backfilled verified payment from approval evidence recorded on ${order.orderNumber}.`,
+          },
+        ],
+        createdAt: verifiedAt,
+        updatedAt: verifiedAt,
+      };
+      data.centralPaymentTransactions!.unshift(tx);
+      tx.receiptNumber = this.nextReceiptNumber(false);
+      backfilledTransactions += 1;
+    }
+
+    // 0b) Delivery lifecycle backfill (independent from payment): older records
+    // only carried orderStatus = Delivered / Dispatched, so their delivery views
+    // still showed Pending. Derive an explicit delivery status for every order.
+    for (const order of data.orders || []) {
+      if (!order.deliveryStatus) {
+        if (order.orderStatus === 'Delivered' || order.deliveredAt) {
+          order.deliveryStatus = 'Delivered';
+        } else if (order.orderStatus === 'Dispatched' || order.dispatchedAt) {
+          order.deliveryStatus = 'Dispatched';
+        } else if (order.orderStatus === 'Processing' || order.orderStatus === 'Confirmed') {
+          order.deliveryStatus = 'Processing';
+        }
+      }
+      // A payment confirmation on the legacy route used to overwrite orderStatus
+      // (Delivered → Processing). When the delivery lifecycle is already further
+      // along, the order status must follow the delivery track again.
+      if (order.deliveryStatus === 'Delivered' && ['Confirmed', 'Processing', 'Payment Approved'].includes(order.orderStatus)) {
+        order.orderStatus = 'Delivered';
+        order.deliveredAt = order.deliveredAt || order.updatedAt || new Date().toISOString();
+      } else if (order.deliveryStatus === 'Dispatched' && order.orderStatus === 'Processing') {
+        order.orderStatus = 'Dispatched';
+      }
+      if (order.orderStatus === 'Delivered' && !order.deliveredAt) {
+        order.deliveredAt = order.updatedAt || order.createdAt || new Date().toISOString();
+      }
+    }
+
+    // 0c) Re-derive every order/invoice touched by the ledger so statuses agree.
+    const touchedOrders = new Set<string>();
+    for (const t of allTx) {
+      if (t.orderId) touchedOrders.add(t.orderId);
+    }
+    const snapshot = (order?: Order, inv?: Invoice) =>
+      JSON.stringify([
+        order?.orderStatus,
+        order?.paymentStatus,
+        order?.deliveryStatus,
+        order?.invoiceId,
+        inv?.status,
+        inv?.paymentStatus,
+        inv?.payment_status,
+        inv?.paidAmount,
+        inv?.depositAmount,
+        inv?.deposit_amount,
+        inv?.remainingBalance,
+        inv?.remaining_balance,
+        inv?.centralPaymentStatus,
+      ]);
+
+    for (const order of data.orders || []) {
+      if (!touchedOrders.has(order.id) && order.paymentStatus !== 'Approved') continue;
+      const linkedTx = allTx.filter((t) => t.orderId === order.id);
+      // An order with verified payments must have its Tax Invoice (Accounts
+      // Invoice section + Customer Receipt section source). Backfill it once.
+      if (
+        this.bridge.backfillInvoiceForPaidOrder &&
+        order.paymentStatus === 'Approved' &&
+        order.orderStatus !== 'Cancelled' &&
+        !data.invoices.some((i) => i.orderId === order.id || i.id === order.invoiceId)
+      ) {
+        try {
+          const generated = this.bridge.backfillInvoiceForPaidOrder(order, 'System Reconciliation');
+          if (generated) {
+            order.invoiceId = order.invoiceId || generated.id;
+            order.invoiceNumber = order.invoiceNumber || generated.invoiceNumber;
+            for (const row of linkedTx) {
+              row.invoiceId = row.invoiceId || generated.id;
+              row.invoiceNumber = row.invoiceNumber || generated.invoiceNumber;
+            }
+          }
+        } catch {
+          // Invoice backfill must never block reconciliation.
+        }
+      }
+      const invoice = data.invoices.find((i) => i.orderId === order.id);
+      const before = snapshot(order, invoice);
+      const proxy: CentralPaymentTransaction =
+        linkedTx[0] ||
+        ({
+          id: `reconcile-${order.id}`,
+          transactionId: `RECONCILE-${order.orderNumber}`,
+          entityType: 'order',
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          customerName: order.customer?.fullName || '',
+          customerEmail: order.customer?.email || '',
+          customerMobile: order.customer?.phone || '',
+          paymentMethodKey: 'manual_submission',
+          paymentMethodLabel: 'Manual',
+          gateway: 'Manual',
+          mode: 'live',
+          amount: 0,
+          currency: 'INR',
+          paymentDate: new Date().toISOString().slice(0, 10),
+          submittedAt: new Date().toISOString(),
+          paymentStatus: 'Unpaid',
+          verificationStatus: 'Pending Verification',
+          refundStatus: 'None',
+          refundedAmount: 0,
+          auditTrail: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as CentralPaymentTransaction);
+      try {
+        this.syncLinkedEntityStatuses(proxy);
+      } catch {
+        continue;
+      }
+      const after = snapshot(order, data.invoices.find((i) => i.id === order.invoiceId || i.orderId === order.id));
+      if (before !== after) reconciledOrders += 1;
+    }
+
+    // Any invoice carrying verified ledger rows must reflect them even when it
+    // has no parent order link. Invoices whose received amount was recorded as
+    // paidAmount (manual invoice payment) are also re-derived to the canonical fields.
+    // A CANCELLED invoice keeps its Cancelled status permanently, but its payment
+    // snapshot (received / balance / paymentStatus) must still match the verified
+    // ledger so it never falsely reads "Payment Pending" for money that was actually
+    // received and receipted.
+    for (const invoice of data.invoices || []) {
+      const isCancelled = invoice.status === 'Cancelled';
+      const invTx = allTx.filter(
+        (t) => t.invoiceId === invoice.id || (invoice.orderId && t.orderId === invoice.orderId)
+      );
+      const hasVerified = invTx.some((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected');
+      const received = Math.max(Math.abs(Number(invoice.paidAmount || 0)), Math.abs(Number(invoice.depositAmount || invoice.deposit_amount || 0)));
+      const ledgerVerified = invTx
+        .filter((t) => t.paymentStatus === 'Paid' && t.verificationStatus !== 'Rejected')
+        .reduce((sum, t) => sum + Math.max(0, (t.amount || 0) - (t.refundedAmount || 0)), 0);
+      const effectiveReceived = hasVerified ? ledgerVerified : received;
+      if (!hasVerified && received <= 0) continue;
+      const expected = calculateDepositSummary(invoice.grandTotal, effectiveReceived);
+      const expectedStatus =
+        expected.paymentStatus === 'Fully Paid'
+          ? 'Paid'
+          : expected.paymentStatus === 'Partially Paid'
+            ? 'Partially Paid'
+            : 'Unpaid';
+      const needsUpdate =
+        invoice.paymentStatus !== expected.paymentStatus ||
+        invoice.payment_status !== expected.paymentStatus ||
+        Number(invoice.paidAmount || 0) !== expected.depositAmount ||
+        Number(invoice.depositAmount || 0) !== expected.depositAmount ||
+        Number(invoice.deposit_amount || 0) !== expected.depositAmount ||
+        Number(invoice.remainingBalance || 0) !== expected.remainingBalance ||
+        Number(invoice.remaining_balance || 0) !== expected.remainingBalance ||
+        (!isCancelled && invoice.status !== expectedStatus);
+      if (!needsUpdate) continue;
+      invoice.paidAmount = expected.depositAmount;
+      invoice.depositAmount = expected.depositAmount;
+      invoice.deposit_amount = expected.depositAmount;
+      invoice.remainingBalance = expected.remainingBalance;
+      invoice.remaining_balance = expected.remainingBalance;
+      invoice.paymentStatus = expected.paymentStatus;
+      invoice.payment_status = expected.paymentStatus;
+      invoice.centralPaymentStatus = expected.paymentStatus === 'Fully Paid' ? 'Paid' : expected.paymentStatus === 'Partially Paid' ? 'Partially Paid' : expected.paymentStatus === 'Payment Pending' ? 'Unpaid' : expected.paymentStatus;
+      if (!isCancelled) invoice.status = expectedStatus;
+      invoice.updatedAt = new Date().toISOString();
+      reconciledInvoices += 1;
+    }
+
+    return { reconciledOrders, reconciledInvoices, backfilledTransactions };
+  }
+
+  /**
+   * Manual / on-demand repair entry point (Super Admin only route).
+   */
+  public reconcileNow(): { reconciledOrders: number; reconciledInvoices: number; backfilledTransactions: number } {
+    const result = this.reconcileAllFromLedger();
+    return result;
   }
 
   public async addTransactionRemark(

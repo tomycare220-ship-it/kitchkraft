@@ -1306,6 +1306,8 @@ app.post(
         permissions: session?.permissions,
         isSuperAdmin,
       });
+      broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'created' });
+      broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'created' });
       res.status(201).json({
         success: true,
         product: stripRestrictedProductFields(result.product, session?.permissions, isSuperAdmin),
@@ -1348,6 +1350,8 @@ app.put(
         permissions: session?.permissions,
         isSuperAdmin,
       });
+      broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'updated' });
+      broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'updated' });
       res.json({
         success: true,
         product: stripRestrictedProductFields(result.product, session?.permissions, isSuperAdmin),
@@ -1397,6 +1401,8 @@ app.post(
         res.status(404).json({ error: 'Product not found' });
         return;
       }
+      broadcastAdminRealtime('catalogue:updated', session?.name || 'Super Admin', { entityId: archived.id, entityLabel: archived.sku, action: 'archived' });
+      broadcastAdminRealtime('product:updated', session?.name || 'Super Admin', { entityId: archived.id, entityLabel: archived.sku, action: 'archived' });
       res.json({ success: true, product: archived });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -1419,6 +1425,8 @@ app.post(
         res.status(404).json({ error: 'Product not found' });
         return;
       }
+      broadcastAdminRealtime('catalogue:updated', session?.name || 'Super Admin', { entityId: restored.id, entityLabel: restored.sku, action: 'restored' });
+      broadcastAdminRealtime('product:updated', session?.name || 'Super Admin', { entityId: restored.id, entityLabel: restored.sku, action: 'restored' });
       res.json({ success: true, product: restored });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -1443,6 +1451,8 @@ app.delete('/api/products/:id', requirePermission('products.delete'), async (req
       res.status(404).json({ error: 'Product not found' });
       return;
     }
+    broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: req.params.id, action: result.deleted ? 'deleted' : 'archived' });
+    broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: req.params.id, action: result.deleted ? 'deleted' : 'archived' });
     res.json({
       success: true,
       deleted: result.deleted,
@@ -1753,12 +1763,13 @@ app.post('/api/orders/:id/payment-proof', requireAuthenticatedUser, async (req, 
       return;
     }
     const paymentAmount = Number(claimedAmount);
+    const maxPayable = Number(existingOrder.netPayable) || 0;
     if (
       !Number.isFinite(paymentAmount) ||
       paymentAmount <= 0 ||
-      Math.abs(paymentAmount - existingOrder.netPayable) > 1
+      paymentAmount > maxPayable + 1
     ) {
-      res.status(400).json({ error: 'Submitted amount must match the order total shown at checkout.' });
+      res.status(400).json({ error: 'Submitted amount must be greater than zero and cannot exceed the order total.' });
       return;
     }
     if (!isSafePaymentScreenshotUrl(screenshotUrl)) {
@@ -1860,6 +1871,23 @@ app.post('/api/payments/verify', requirePermission('payments.verify'), async (re
       });
       reconciledOrder = reconciled.order || result.order;
       reconciledInvoice = reconciled.invoice;
+    } else if (result.order && action === 'reject') {
+      // Rejecting through the legacy route only flipped the order flag. Clear the
+      // order's pending proof state and let the ledger recalculation re-derive the
+      // order / invoice statuses from verified payments so nothing stays stuck on
+      // "Payment Submitted".
+      try {
+        const resynced = await db.centralPayments.resyncOrderPaymentState(
+          result.order.id,
+          session?.name || 'Accounts Operator'
+        );
+        if (resynced?.order) {
+          reconciledOrder = resynced.order;
+          reconciledInvoice = resynced.invoice;
+        }
+      } catch {
+        // A resync failure must never mask the rejected order status.
+      }
     }
 
     if (reconciledOrder) {
@@ -2345,6 +2373,17 @@ app.post('/api/invoices/:id/record-payment', requirePermission('invoices.manage'
       session?.name || 'Accountant',
       session?.role || 'accountant'
     );
+    // Publish the payment update so every dashboard and the customer portal
+    // refresh their invoice, payment and receipt sections in real time.
+    const linkedOrder = result.invoice?.orderId ? db.getOrderById(result.invoice.orderId) : undefined;
+    orderRealtimeHub.broadcast({
+      type: 'payment:verified',
+      order: linkedOrder,
+      invoice: result.invoice,
+      actorName: session?.name || 'Accountant',
+      customerEmail: result.invoice?.email || linkedOrder?.customer?.email,
+      timestamp: new Date().toISOString(),
+    } as any);
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -3061,6 +3100,16 @@ app.post('/api/erp/stock-adjust', requirePermission('inventory.manage'), async (
       return;
     }
     const result = await db.recordAuditedStockAdjustment(req.body, session?.name || 'Accountant', session?.role || 'accountant');
+    broadcastAdminRealtime('stock:updated', session?.name || 'Accountant', {
+      entityId: result.product.id,
+      entityLabel: result.product.sku,
+      action: String(req.body?.movementType || 'adjustment'),
+    });
+    broadcastAdminRealtime('product:updated', session?.name || 'Accountant', {
+      entityId: result.product.id,
+      entityLabel: result.product.sku,
+      action: 'stock_changed',
+    });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -3076,6 +3125,15 @@ app.post('/api/erp/stock-movements/:id/reverse', requirePermission('inventory.ma
       session?.name || 'Accountant',
       session?.role || 'accountant'
     );
+    broadcastAdminRealtime('stock:updated', session?.name || 'Accountant', {
+      entityId: (result as any)?.product?.id || req.params.id,
+      entityLabel: (result as any)?.product?.sku,
+      action: 'reversed',
+    });
+    broadcastAdminRealtime('product:updated', session?.name || 'Accountant', {
+      entityId: (result as any)?.product?.id || req.params.id,
+      action: 'stock_reversed',
+    });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -3486,6 +3544,34 @@ app.put('/api/admin/testimonials-settings', requirePermission('testimonials.mana
     res.status(400).json({ error: err.message || 'Failed to update testimonial settings.' });
   }
 });
+
+// --- Admin / Inventory / Catalogue Real-Time Broadcast Helper ---
+// Notifies every connected staff dashboard (Super Admin, Accounts, Sales Manager, Staff)
+// that an administrative / product / stock / catalogue record changed, so they can refresh
+// without a manual page reload. Customer-scoped sockets never receive these events.
+type AdminRealtimeEventType =
+  | 'staff:updated'
+  | 'administration:updated'
+  | 'product:updated'
+  | 'stock:updated'
+  | 'catalogue:updated';
+
+function broadcastAdminRealtime(
+  type: AdminRealtimeEventType,
+  actorName: string,
+  meta?: { entityId?: string; entityLabel?: string; action?: string }
+): void {
+  try {
+    orderRealtimeHub.broadcast({
+      type,
+      actorName,
+      timestamp: new Date().toISOString(),
+      ...(meta ? ({ ...meta } as any) : {}),
+    } as any);
+  } catch {
+    // Real-time notification is best-effort; never fail the API request because of it.
+  }
+}
 
 // --- Auth Helpers & Strict Server-Side RBAC Middleware ---
 function extractBearerToken(req: express.Request): string | undefined {
@@ -5976,6 +6062,7 @@ app.post(
     try {
       const session = (req as any).authSession;
       const staff = await db.createStaffMember(req.body || {}, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: staff.id, entityLabel: staff.employeeCode, action: 'created' });
       res.status(201).json({ success: true, staff });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not add staff record.' });
@@ -5990,6 +6077,7 @@ app.put(
     try {
       const session = (req as any).authSession;
       const result = await db.updateStaffMember(req.params.id, req.body || {}, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: req.params.id, entityLabel: (result as any)?.staff?.employeeCode, action: 'updated' });
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not update staff record.' });
@@ -6005,6 +6093,7 @@ app.patch(
       const session = (req as any).authSession;
       const { status, remarks } = req.body || {};
       const staff = await db.setStaffStatus(req.params.id, status, remarks, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: req.params.id, entityLabel: staff.employeeCode, action: 'status' });
       res.json({ success: true, staff });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not update staff status.' });
@@ -6019,6 +6108,7 @@ app.delete(
     try {
       const session = (req as any).authSession;
       const result = await db.deleteStaffMemberForCleanup(req.params.id, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: req.params.id, action: 'deleted' });
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not delete staff record.' });
@@ -6042,6 +6132,7 @@ app.post(
     try {
       const session = (req as any).authSession;
       const staff = await db.restoreStaffMember(req.params.id, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: req.params.id, action: 'restored' });
       res.json({ success: true, staff });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not restore staff record.' });
@@ -6056,6 +6147,7 @@ app.delete(
     try {
       const session = (req as any).authSession;
       const result = await db.permanentlyDeleteStaffMember(req.params.id, session.name, session.role);
+      broadcastAdminRealtime('staff:updated', session.name, { entityId: req.params.id, action: 'permanently_deleted' });
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not permanently delete staff record.' });
@@ -6079,6 +6171,7 @@ app.post(
     try {
       const session = (req as any).authSession;
       const department = await db.saveStaffDepartment(req.body || {}, session.name, session.role);
+      broadcastAdminRealtime('administration:updated', session.name, { entityId: department.id, entityLabel: department.name, action: 'department_saved' });
       res.status(201).json({ success: true, department });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not save department.' });
@@ -6093,6 +6186,7 @@ app.delete(
     try {
       const session = (req as any).authSession;
       const department = await db.deleteStaffDepartment(req.params.id, session.name, session.role);
+      broadcastAdminRealtime('administration:updated', session.name, { entityId: req.params.id, entityLabel: department.name, action: 'department_deactivated' });
       res.json({ success: true, department });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not deactivate department.' });
@@ -6115,6 +6209,7 @@ app.post(
     try {
       const session = (req as any).authSession;
       const designation = await db.saveStaffDesignation(req.body || {}, session.name, session.role);
+      broadcastAdminRealtime('administration:updated', session.name, { entityId: designation.id, entityLabel: designation.name, action: 'designation_saved' });
       res.status(201).json({ success: true, designation });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not save designation.' });
@@ -6129,6 +6224,7 @@ app.delete(
     try {
       const session = (req as any).authSession;
       const designation = await db.deleteStaffDesignation(req.params.id, session.name, session.role);
+      broadcastAdminRealtime('administration:updated', session.name, { entityId: req.params.id, entityLabel: designation.name, action: 'designation_deactivated' });
       res.json({ success: true, designation });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Could not deactivate designation.' });
@@ -7374,6 +7470,10 @@ app.post('/api/payments/orders/:orderId/manual-submit', requireAuthenticatedUser
       entityId: orderId,
       paymentMethodKey: req.body?.paymentMethodKey || 'company_bank_qr',
       utrReference: req.body?.utrReference || '',
+      requestedAmount:
+        req.body?.requestedAmount !== undefined && req.body?.requestedAmount !== null && req.body?.requestedAmount !== ''
+          ? Number(req.body.requestedAmount)
+          : undefined,
       screenshotUrl: req.body?.screenshotUrl,
       paymentDate: req.body?.paymentDate,
       remarks: req.body?.remarks,
@@ -7398,6 +7498,10 @@ app.post('/api/payments/orders/:orderId/razorpay-order', requireAuthenticatedUse
     const result = await db.centralPayments.createRazorpayOrderForEntity({
       entityType: 'order',
       entityId: orderId,
+      requestedAmount:
+        req.body?.requestedAmount !== undefined && req.body?.requestedAmount !== null && req.body?.requestedAmount !== ''
+          ? Number(req.body.requestedAmount)
+          : undefined,
       customerId: session.role === 'customer' ? session.userId : undefined,
     });
     res.status(201).json({ success: true, ...result });
@@ -7815,6 +7919,30 @@ app.get(
       res.json(db.centralPayments.getDashboardMetrics());
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to compute payment dashboard metrics.' });
+    }
+  }
+);
+
+// One-click reconciliation: re-derive every order / invoice payment status from the
+// verified transaction ledger (Super Admin / Accounts).
+app.post(
+  '/api/admin/payments/reconcile',
+  requireAnyPermission(['payments.config', 'payments.verify']),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const result = db.centralPayments.reconcileNow();
+      await db.addAuditLog(
+        session?.name || 'Admin',
+        session?.role || 'super_admin',
+        'PAYMENT_STATUS_RECONCILED',
+        'CentralPaymentTransaction',
+        'ledger',
+        `Manual reconciliation: ${result.reconciledOrders} order(s), ${result.reconciledInvoices} invoice(s), ${result.backfilledTransactions} receipt row(s).`
+      );
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Reconciliation failed.' });
     }
   }
 );

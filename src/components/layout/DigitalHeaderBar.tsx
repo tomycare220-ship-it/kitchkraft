@@ -20,6 +20,11 @@ interface DigitalHeaderBarProps {
   overrideTheme?: WebsiteThemeMode;
   onOverrideToggleTheme?: () => void;
   isPreview?: boolean;
+  /**
+   * When true, renders the strip without its own outer dark bar wrapper, so it can be
+   * embedded inside the footer's compact information strip (which supplies the surface).
+   */
+  embedded?: boolean;
 }
 
 export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
@@ -30,6 +35,7 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
   overrideTheme,
   onOverrideToggleTheme,
   isPreview = false,
+  embedded = false,
 }) => {
   const ctx = useTheme();
   const cfg = useMemo(
@@ -187,10 +193,10 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
             href={isPreview ? undefined : toMailtoHref(email)}
             onClick={isPreview ? (e) => e.preventDefault() : undefined}
             data-testid={isPreview ? 'preview-top-header-email' : 'top-header-email'}
-            className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-200 hover:text-white transition-colors shrink-0"
+            className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-200 hover:text-white transition-colors shrink-0 max-w-full"
           >
             <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span className="font-medium tracking-tight">{email}</span>
+            <span className={`font-medium tracking-tight ${embedded ? 'min-w-0 break-all' : ''}`}>{email}</span>
           </a>
         );
 
@@ -206,7 +212,7 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
             aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             aria-pressed={isDark}
             title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            className="kk-theme-toggle-3d shrink-0"
+            className="kk-theme-toggle-3d shrink-0 max-w-full"
           >
             <span className="kk-theme-toggle-icon" aria-hidden="true">
               {isDark ? (
@@ -297,12 +303,14 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
     }
   };
 
-  return (
-    <div
-      data-testid={isPreview ? 'preview-top-header-bar' : 'top-header-bar'}
-      className="bg-[#091220] text-slate-300 text-xs py-1 px-3 sm:px-4 border-b border-slate-800/90"
-    >
-      <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-4">
+  const stripBody = (
+      <div
+        className={
+          embedded
+            ? 'w-full flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3'
+            : 'max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-4'
+        }
+      >
         {/* Left: Official Manufacturer Info & GSTIN (Desktop & wide tablet) */}
         <div className="hidden xl:flex items-center gap-2.5 min-w-0 shrink">
           <span className="flex items-center gap-1.5 font-medium text-slate-200 truncate">
@@ -320,7 +328,9 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
 
         {/* Right (or Responsive Centered Row on Tablet/Mobile): Email + Dark Theme Toggle + Live Digital Clock + Live Digital Date */}
         <div
-          className={`flex flex-wrap lg:flex-nowrap items-center ${alignClass} ${gapClass} shrink-0`}
+          className={`flex flex-wrap lg:flex-nowrap items-center ${
+            embedded ? 'justify-center md:justify-start' : alignClass
+          } ${gapClass} ${embedded ? 'min-w-0 max-w-full' : 'shrink-0'}`}
         >
           {orderedElements.map((key, idx) => {
             const node = renderElement(key);
@@ -338,6 +348,25 @@ export const DigitalHeaderBar: React.FC<DigitalHeaderBarProps> = ({
           })}
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        data-testid={isPreview ? 'preview-top-header-bar' : 'top-header-bar'}
+        className="w-full text-slate-300 text-xs"
+      >
+        {stripBody}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid={isPreview ? 'preview-top-header-bar' : 'top-header-bar'}
+      className="bg-[#091220] text-slate-300 text-xs py-1 px-3 sm:px-4 border-b border-slate-800/90"
+    >
+      {stripBody}
     </div>
   );
 };

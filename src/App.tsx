@@ -43,6 +43,7 @@ import { initialIceCreamProducts } from './data/initialIceCreamData';
 import { initialCustomFabricationProducts } from './data/initialCustomFabricationData';
 import { useGlobal3DTilt } from './hooks/useGlobal3DTilt';
 import { useSmoothScrollPerformance } from './hooks/useSmoothScrollPerformance';
+import { useOrderRealtime } from './hooks/useOrderRealtime';
 
 const PageLoader = () => (
   <div className="min-h-[40vh] flex items-center justify-center" aria-label="Loading page">
@@ -543,6 +544,24 @@ export default function App() {
       console.warn('Could not refresh public products:', err);
     }
   }, []);
+
+  // Real-time: when an admin changes a product / stock / catalogue entry, refresh the
+  // public catalogue for signed-in sessions without a manual reload.
+  useOrderRealtime({
+    enabled: Boolean(currentUser),
+    onEvent: (event) => {
+      if (
+        event.type === 'product:updated' ||
+        event.type === 'stock:updated' ||
+        event.type === 'catalogue:updated'
+      ) {
+        void refreshPublicProducts();
+      }
+    },
+    onReconnect: () => {
+      if (currentUser) void refreshPublicProducts();
+    },
+  });
 
   const handleNavigate = (view: string, params: any = {}) => {
     // If navigating to removed SWM category, redirect to all products

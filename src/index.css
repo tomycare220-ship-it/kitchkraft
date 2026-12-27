@@ -798,6 +798,67 @@
   transform: scaleX(1);
 }
 
+/* --------------------------------------------------------------------------
+   2C. THIRD NAVIGATION HEADER — TRANSPARENT YELLOW ZOOM HIGHLIGHT (shared glider)
+   -------------------------------------------------------------------------- */
+.kk-nav-yellow-highlight {
+  pointer-events: none;
+  opacity: 0;
+  border-radius: 0.55rem;
+  border: 1px solid rgba(255, 193, 7, 0.75);
+  background: rgba(255, 193, 7, 0.18);
+  box-shadow:
+    0 0 0 1px rgba(255, 193, 7, 0.12),
+    0 0 14px rgba(255, 193, 7, 0.35),
+    0 6px 18px -8px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  transform-origin: center center;
+  will-change: transform, opacity;
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease,
+    box-shadow 300ms ease,
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kk-nav-yellow-highlight-active {
+  opacity: 1;
+}
+
+/* Let the shared yellow glass box be the hover surface instead of the green fill */
+@media (hover: hover) and (pointer: fine) {
+  .kk-nav-cinematic .kk-metallic-nav-item:hover {
+    color: #ffffff;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-nav-yellow-highlight {
+    transition: opacity 120ms linear;
+  }
+}
+
+/* Compact main-header logo (proportional to the reduced header height) */
+.kk-header-logo {
+  height: 44px !important;
+}
+@media (min-width: 640px) {
+  .kk-header-logo {
+    height: 58px !important;
+  }
+}
+@media (min-width: 1024px) {
+  .kk-header-logo {
+    height: 64px !important;
+  }
+}
+
 /* Matching Dark Navy Blue & Emerald Green Dropdown Panel */
 .kk-dropdown-metallic {
   background-color: #0b2d5c;
@@ -1963,9 +2024,11 @@
 .kk-cin-sweep-sheen {
   pointer-events: none;
   position: absolute;
-  inset: -4% -4%;
+  /* Stay inside the heading bounds so the decorative sweep can never widen the page */
+  inset: 0 -2px;
   overflow: hidden;
   border-radius: 6px;
+  clip-path: inset(0);
 }
 
 .kk-cin-sweep-sheen::after {

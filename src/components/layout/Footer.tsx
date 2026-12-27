@@ -17,6 +17,7 @@ import { Category, WebsiteCmsSectionContent, WebsiteGlobalSettings, WebsiteSetti
 import { getCompanyOffices, toMailtoHref, toTelHref } from '../../utils/companyProfile';
 import { CinematicHeading } from '../common/CinematicPageHeader';
 import { CinematicLogo3D } from '../common/CinematicLogo3D';
+import { DigitalHeaderBar } from './DigitalHeaderBar';
 
 interface FooterProps {
   settings: WebsiteSettings;
@@ -349,6 +350,27 @@ export const Footer: React.FC<FooterProps> = ({
             </a>
           </div>
         </section>
+      </div>
+
+      {/* Compact Information Strip (moved from the top header): written notice + GSTIN,
+          email, dark-theme toggle, live date and live digital clock. Sits immediately
+          above the Admin Login / Staff Login section. */}
+      <div
+        data-testid="footer-info-strip"
+        className="border-t border-slate-800/90 bg-[#091220] px-4 py-2.5 sm:px-6"
+      >
+        <div className="max-w-7xl mx-auto">
+          <DigitalHeaderBar
+            embedded
+            email={settings.email}
+            gstin={settings.gstin}
+            announcementText={
+              globalSettings?.headerAnnouncementEnabled !== false
+                ? globalSettings?.headerAnnouncementText?.trim() || undefined
+                : undefined
+            }
+          />
+        </div>
       </div>
 
       {/* Bottom Bar: Copyright, Staff and Admin access on the left; legal links on the right */}
