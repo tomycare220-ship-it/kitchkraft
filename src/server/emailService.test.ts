@@ -185,6 +185,8 @@ test('classifySmtpError maps transport errors to short actionable codes', () => 
   assert.equal(classifySmtpError({ message: 'self-signed certificate' }), 'smtp_tls_error');
   assert.equal(classifySmtpError({ code: 'EENVELOPE' }), 'smtp_recipient_rejected');
   assert.equal(classifySmtpError({ message: 'mystery' }), 'smtp_send_failed');
+  assert.equal(classifySmtpError({ code: 'SMTP (Not Configured)' }), 'smtp_not_configured');
+  assert.equal(classifySmtpError({ message: 'Backend SMTP is not configured' }), 'smtp_not_configured');
 });
 
 test('emailService delivers real SMTP email over TCP to dynamic recipient and test endpoint', async () => {

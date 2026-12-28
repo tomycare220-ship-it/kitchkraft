@@ -4902,7 +4902,11 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         emailNotificationMeta = {
           status: logRecord.status,
           logId: logRecord.id,
-          errorCode: sendResult.sent ? undefined : classifySmtpError({ code: sendResult.provider }),
+          errorCode: sendResult.sent
+            ? undefined
+            : sendResult.provider === 'SMTP (Not Configured)'
+            ? 'smtp_not_configured'
+            : classifySmtpError({ code: sendResult.provider }),
           recipientEmail: sendResult.recipientEmail || recipientEmail,
         };
         if (!sendResult.sent) {

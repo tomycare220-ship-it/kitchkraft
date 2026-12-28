@@ -396,6 +396,7 @@ function createRealSmtpTransporter() {
 export function classifySmtpError(err: any): string {
   const code = String(err?.code || '').toUpperCase();
   const msg = String(err?.message || err?.response || '');
+  if (/NOT CONFIGURED/i.test(code) || /not configured/i.test(msg)) return 'smtp_not_configured';
   if (code === 'EAUTH' || /535|534|Invalid login|Username and Password not accepted|authentication failed/i.test(msg)) {
     return 'smtp_auth_failed';
   }
