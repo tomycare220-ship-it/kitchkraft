@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAiProductCard,
+  buildCatalogFallbackReply,
   buildComparisonTable,
   detectEnquiryDraft,
   detectLanguage,
@@ -171,6 +172,20 @@ test('buildComparisonTable uses only published fields and marks missing ones as 
   const capRow = table.rows.find((r) => r.label === 'Capacity');
   assert.equal(capRow?.values[0], '30 kg/hr');
   assert.equal(capRow?.values[1], '—');
+});
+
+test('buildCatalogFallbackReply uses only real catalog cards, never invents data', () => {
+  const card = buildAiProductCard(makeProduct(), 88);
+  const reply = buildCatalogFallbackReply({ language: 'en', cards: [card], reason: 'quota' });
+  assert.ok(reply.includes('Commercial Vegetable Cutting Machine 30 kg/hr'), 'must name the real product');
+  assert.ok(reply.includes('₹48,500'), 'must use the real effective price');
+  assert.ok(reply.includes('KK-VCM-30'), 'must include the real SKU');
+  assert.ok(reply.includes('KitchKraft'), 'must include the real brand');
+
+  const none = buildCatalogFallbackReply({ language: 'en', cards: [], reason: 'timeout' });
+  assert.ok(/could not find/i.test(none));
+  const hindi = buildCatalogFallbackReply({ language: 'hi', cards: [], reason: 'quota' });
+  assert.ok(/कैटलॉग/.test(hindi) || /मिली/.test(hindi));
 });
 
 test('detectEnquiryDraft builds confirmation payloads for bulk / fabrication / quotation', () => {

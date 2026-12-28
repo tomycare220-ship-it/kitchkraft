@@ -43,6 +43,7 @@ import {
   classifySmtpError,
   getEmailConnectionStatus,
   isInquiryEmailTransportConfigured,
+  resolveSmtpConfig,
   sendCustomerPasswordResetEmail,
   sendInquiryNotificationEmail,
   sendTestInquiryNotificationEmail,
@@ -67,6 +68,7 @@ import {
   AiEnquiryDraft,
   buildAiProductCard,
   buildAiSystemInstruction,
+  buildCatalogFallbackReply,
   buildComparisonTable,
   detectEnquiryDraft,
   detectLanguage,
@@ -1015,12 +1017,18 @@ app.get(
 // Used by ops checks to confirm SMTP is configured in the running production process.
 app.get('/api/inquiries/email-status', (_req, res) => {
   const status = getEmailConnectionStatus(db.getSettings());
+  const smtp = resolveSmtpConfig();
+  const recipient = db.getInquiryEmailSettings();
   res.json({
     configured: status.configured,
     provider: status.provider,
     host: status.host || null,
     port: status.port,
     statusLabel: status.statusLabel,
+    // Names of missing env vars only — never values or credentials.
+    missingEnv: smtp.missing,
+    notificationsEnabled: recipient.enabled,
+    recipientEmail: recipient.recipientEmail,
   });
 });
 
@@ -1083,6 +1091,8 @@ function invalidatePublicCatalogCaches(): void {
   publicCategoriesCache = null;
   publicSettingsCache = null;
   aiCatalogCache = null;
+  // Catalog changed → cached AI answers may reference old prices/stock.
+  aiReplyCache.clear();
 }
 let publicCategoriesCache: { loadedAt: number; etag: string; body: string } | null = null;
 
@@ -8559,6 +8569,14 @@ const AI_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'im
 // inside a minute (the assistant is advisory; the DB stays the source of truth).
 let aiCatalogCache: { loadedAt: number; products: Product[] } | null = null;
 const AI_CATALOG_CACHE_MS = 30_000;
+
+// Short-lived reply cache: identical text questions within 10 minutes are answered
+// instantly without another Gemini round-trip (reduces latency + quota usage).
+// Keyed by language + normalised text + the exact candidate set so a changed catalog
+// never serves a stale answer. Image requests are never cached.
+const aiReplyCache = new Map<string, { at: number; payload: AiAssistantResponsePayload }>();
+const AI_REPLY_CACHE_MS = 10 * 60 * 1000;
+const AI_REPLY_CACHE_MAX = 200;
 function getAiCatalogSnapshot(): Product[] {
   const now = Date.now();
   if (aiCatalogCache && now - aiCatalogCache.loadedAt < AI_CATALOG_CACHE_MS) {
@@ -8661,6 +8679,11 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
     // Language: explicit user switch wins; otherwise auto-detect from the customer text.
     const language = requestedLanguage || detectLanguage(rawMessage || 'Show me a commercial kitchen machine');
 
+    // Fast path: an identical text question was answered recently — return it immediately.
+    const replyCacheKey = image
+      ? ''
+      : `${language}|${rawMessage.toLowerCase().replace(/\s+/g, ' ').trim()}|${pageContext}`;
+
     const settings = db.getSettings();
     const categories = db
       .getCategories()
@@ -8693,20 +8716,54 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
       enquiryDraft,
     });
 
-    const reply = await generateKitchKraftAssistantReply({
-      message: messageForModel,
-      history: safeHistory,
-      systemInstruction,
-      image,
-      temperature: 0.45,
-      maxOutputTokens: 1024,
-    });
+    // The cache is only valid if the catalog candidates are the same (catalog may change).
+    const candidateFingerprint = topMatches.map((m) => m.product.id).join(',');
+    const fullCacheKey = replyCacheKey ? `${replyCacheKey}|${candidateFingerprint}` : '';
+    if (fullCacheKey) {
+      const cached = aiReplyCache.get(fullCacheKey);
+      if (cached && Date.now() - cached.at < AI_REPLY_CACHE_MS) {
+        res.json({ success: true, ...cached.payload, cached: true });
+        return;
+      }
+    }
 
     const products = topMatches.map((m) => buildAiProductCard(m.product, m.score, m.reason));
     const comparison =
       wantsComparison && topMatches.length >= 2
         ? buildComparisonTable(topMatches.map((m) => m.product))
         : null;
+
+    let reply: string;
+    let fallback = false;
+    try {
+      reply = await generateKitchKraftAssistantReply({
+        message: messageForModel,
+        history: safeHistory,
+        systemInstruction,
+        image,
+        temperature: 0.4,
+        maxOutputTokens: 900,
+      });
+    } catch (genErr: any) {
+      const norm = genErr instanceof GeminiError ? genErr : normalizeGeminiError(genErr);
+      // Quota-exhausted / timed-out / temporarily-unavailable model: still answer with
+      // real catalog data (no invented content) rather than failing the chat.
+      const degradable =
+        norm.code === 'quota_exhausted' || norm.code === 'timeout' || norm.code === 'upstream_error';
+      if (!degradable) throw norm;
+      console.warn(
+        `[KitchKraft AI] falling back to catalog answer (code=${norm.code}); products=${products.length}`
+      );
+      reply = buildCatalogFallbackReply({
+        language,
+        cards: products,
+        wantsComparison,
+        enquiryDraft,
+        hasImage: Boolean(image),
+        reason: norm.code === 'quota_exhausted' ? 'quota' : 'timeout',
+      });
+      fallback = true;
+    }
 
     const payload: AiAssistantResponsePayload = {
       reply,
@@ -8717,6 +8774,17 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
       catalogConnected: true,
       model: getGeminiHealthStatus().model,
     };
+
+    // Do not cache fallback answers (the model may be available again in a minute).
+    if (fallback && fullCacheKey) {
+      res.json({ success: true, ...payload, fallback: true });
+      return;
+    }
+
+    if (fullCacheKey) {
+      if (aiReplyCache.size >= AI_REPLY_CACHE_MAX) aiReplyCache.clear();
+      aiReplyCache.set(fullCacheKey, { at: Date.now(), payload });
+    }
 
     res.json({ success: true, ...payload });
   } catch (err: any) {

@@ -72,6 +72,9 @@ export interface AiAssistantResponsePayload {
   enquiryDraft: AiEnquiryDraft | null;
   catalogConnected: boolean;
   model: string;
+  /** True when the reply was generated from the live catalog without the AI model
+   *  (e.g. quota exhausted / timeout) — still real catalog data, never invented. */
+  fallback?: boolean;
 }
 
 const HINDI_DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -816,4 +819,86 @@ export function formatCandidateForPrompt(product: Product, score: number): strin
   ]
     .filter(Boolean)
     .join(' | ');
+}
+/* ----------------------------------------------------------------------------
+ * Deterministic, catalog-grounded fallback reply.
+ *
+ * Used when the Gemini model cannot answer right now (quota exhausted, timeout,
+ * network failure). The reply is built ONLY from the real KitchKraft catalog
+ * cards retrieved for this request — no invented products, prices or specs —
+ * so the assistant still helps the customer with accurate data instead of a
+ * bare error message.
+ * -------------------------------------------------------------------------- */
+
+function formatInrCompact(n: number): string {
+  return `₹${Math.round(n).toLocaleString('en-IN')}`;
+}
+
+export function buildCatalogFallbackReply(params: {
+  language: AiLanguage;
+  cards: AiProductCard[];
+  wantsComparison?: boolean;
+  enquiryDraft?: AiEnquiryDraft | null;
+  hasImage?: boolean;
+  reason?: 'quota' | 'timeout' | 'unavailable';
+}): string {
+  const { language, cards } = params;
+  const L = (en: string, hi: string, hin: string) =>
+    language === 'hi' ? hi : language === 'hinglish' ? hin : en;
+
+  const intro =
+    params.reason === 'quota'
+      ? L(
+        'The AI model is busy right now, but here is what I found in the live KitchKraft catalog:',
+        'AI मॉडल अभी व्यस्त है, लेकिन लाइव किचक्राफ्ट कैटलॉग से मुझे यह मिला:',
+        'AI model abhi busy hai, lekin live KitchKraft catalog se mujhe ye mila:'
+      )
+      : L(
+        'I could not reach the AI model in time, but here is what I found in the live KitchKraft catalog:',
+        'AI मॉडल से समय पर जवाब नहीं मिला, लेकिन लाइव किचक्राफ्ट कैटलॉग से मुझे यह मिला:',
+        'AI model se time par jawab nahi mila, lekin live KitchKraft catalog se mujhe ye mila:'
+      );
+
+  if (!cards.length) {
+    const none = L(
+      'I could not find a matching product in the live KitchKraft catalog for that request. Try a different product name, budget or category, or use the enquiry form below so our team can quote you.',
+      'इस अनुरोध के लिए लाइव किचक्राफ्ट कैटलॉग में कोई मिलती-जुलती प्रोडक्ट नहीं मिली। दूसरा प्रोडक्ट नाम, बजट या श्रेणी आज़माएँ, या नीचे दिए फ़ॉर्म से पूछताछ भेजें।',
+      'Is request ke liye live KitchKraft catalog mein koi matching product nahi mili. Doosra product name, budget ya category try kijiye, ya neeche enquiry form se poochhiye.'
+    );
+    return none;
+  }
+
+  const lines: string[] = [];
+  lines.push(intro);
+  lines.push('');
+  cards.slice(0, 3).forEach((card, idx) => {
+    const price = card.priceOnRequest ? L('Price on Request', 'कीमत अनुरोध पर', 'Price on Request') : formatInrCompact(card.price);
+    const disc = card.discountPercent > 0 ? ` (${card.discountPercent}% off)` : '';
+    const avail = card.availability ? ` • ${card.availability}` : '';
+    const specBits = card.specifications
+      .slice(0, 3)
+      .map((s) => `${s.label}: ${s.value}`)
+      .join(', ');
+    lines.push(
+      `${idx + 1}. ${card.name} — ${price}${disc} • ${card.brand} • SKU ${card.sku}${avail}${specBits ? ` • ${specBits}` : ''}`
+    );
+  });
+  lines.push('');
+  lines.push(
+    L(
+      'Prices are in INR (ex-GST). Tap a product card below to view details, add to cart or request a quotation.',
+      'कीमतें INR (GST अतिरिक्त) में हैं। विवरण देखने, कार्ट में जोड़ने या कोटेशन भेजने के लिए नीचे प्रोडक्ट कार्ड पर टैप करें।',
+      'Prices INR (GST extra) mein hain. Details dekhne, cart mein add karne ya quote ke liye neeche product card par tap kijiye.'
+    )
+  );
+  if (params.enquiryDraft) {
+    lines.push(
+      L(
+        'You can review and submit the enquiry form below to send your requirement to the KitchKraft team.',
+        'अपनी आवश्यकता भेजने के लिए नीचे दिया पूछताछ फ़ॉर्म भरकर सबमिट करें।',
+        'Apni requirement bhejne ke liye neeche enquiry form bharke submit kijiye.'
+      )
+    );
+  }
+  return lines.join('\n');
 }

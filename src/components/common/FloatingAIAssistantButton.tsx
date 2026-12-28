@@ -65,6 +65,8 @@ interface ChatMessage {
   enquiryDraft?: AiEnquiryDraft | null;
   attachedImagePreview?: string;
   spoken?: boolean;
+  /** Reply came from the live catalog fallback (AI model quota/timeout) */
+  fallback?: boolean;
 }
 
 const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
@@ -784,6 +786,7 @@ export const FloatingAIAssistantButton: React.FC<FloatingAIAssistantButtonProps>
           products: result.products || [],
           comparison: result.comparison || null,
           enquiryDraft: result.enquiryDraft || null,
+          fallback: Boolean(result.fallback),
         };
         setMessages((prev) => [...prev, assistantMsg]);
 
@@ -1145,6 +1148,12 @@ export const FloatingAIAssistantButton: React.FC<FloatingAIAssistantButtonProps>
                           >
                             Retry message
                           </button>
+                        </div>
+                      )}
+                      {!isUser && !msg.isError && msg.fallback && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" aria-hidden="true" />
+                          Live catalog answer (AI model busy) — verified KitchKraft products
                         </div>
                       )}
                       {!isUser && !msg.isError && msg.text && (

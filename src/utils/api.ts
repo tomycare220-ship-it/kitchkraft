@@ -5282,6 +5282,9 @@ export const api = {
   },
 
   // KitchKraft AI Shopping Assistant Chat (Server-Side Gemini API, live catalog grounded)
+  // Client deadline is slightly longer than the server deadline (server: 22 s default)
+  // so the client never aborts a reply the server is about to return. On a network
+  // error or 5xx/timeout, one automatic retry is attempted before surfacing the error.
   async askKitchKraftAssistant(payload: {
     message: string;
     history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -5289,24 +5292,65 @@ export const api = {
     language?: 'en' | 'hi' | 'hinglish';
     image?: { mimeType: string; dataBase64: string } | null;
   }): Promise<AiAssistantResponsePayload> {
-    const res = await fetch('/api/ai/assistant-chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.reply) {
-      throw new Error(data.error || `AI Assistant request failed (HTTP ${res.status}).`);
-    }
-    return {
-      reply: String(data.reply),
-      language: data.language === 'hi' || data.language === 'hinglish' ? data.language : 'en',
-      products: Array.isArray(data.products) ? data.products : [],
-      comparison: data.comparison || null,
-      enquiryDraft: data.enquiryDraft || null,
-      catalogConnected: Boolean(data.catalogConnected),
-      model: String(data.model || ''),
+    const CLIENT_TIMEOUT_MS = 30_000;
+
+    const attemptOnce = async (): Promise<AiAssistantResponsePayload> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+      try {
+        const res = await fetch('/api/ai/assistant-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.reply) {
+          const err: any = new Error(data.error || `AI Assistant request failed (HTTP ${res.status}).`);
+          err.status = res.status;
+          err.code = data.code || '';
+          throw err;
+        }
+        return {
+          reply: String(data.reply),
+          language: data.language === 'hi' || data.language === 'hinglish' ? data.language : 'en',
+          products: Array.isArray(data.products) ? data.products : [],
+          comparison: data.comparison || null,
+          enquiryDraft: data.enquiryDraft || null,
+          catalogConnected: Boolean(data.catalogConnected),
+          model: String(data.model || ''),
+          fallback: Boolean(data.fallback),
+        };
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          const timeoutErr: any = new Error(
+            'AI Assistant took too long to respond. Please try again — or reach our team on WhatsApp at +91 9431892187.'
+          );
+          timeoutErr.code = 'timeout';
+          throw timeoutErr;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     };
+
+    try {
+      return await attemptOnce();
+    } catch (firstErr: any) {
+      // Retry once only for transient failures (timeout, 5xx, network). Quota/auth/4xx are not retried.
+      const status = Number(firstErr?.status || 0);
+      const code = String(firstErr?.code || '');
+      const retryable =
+        code === 'timeout' ||
+        status === 0 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504;
+      if (!retryable) throw firstErr;
+      await new Promise((r) => setTimeout(r, 600));
+      return attemptOnce();
+    }
   },
 
   async getAiAssistantHealth(): Promise<{

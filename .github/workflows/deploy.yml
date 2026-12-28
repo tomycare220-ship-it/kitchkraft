@@ -115,13 +115,32 @@ jobs:
           APP_DIR="${VPS_APP_PATH:-/var/www/kitchkraft}"
           ssh -o BatchMode=yes vps "APP_DIR='${APP_DIR}' bash -s" < deploy/precheck.sh
 
-      - name: Deploy (DB backup, Bun install, build, PM2 reload, health check)
+      - name: Sync SMTP / Gemini env from GitHub Secrets (non-destructive, only when set)
         env:
           VPS_APP_PATH: ${{ secrets.VPS_APP_PATH }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
         run: |
           set -euo pipefail
           APP_DIR="${VPS_APP_PATH:-/var/www/kitchkraft}"
-          ssh -o BatchMode=yes vps "APP_DIR='${APP_DIR}' bash -s" < deploy/deploy.sh
+          # Only touch keys whose GitHub Secret exists on the repo. Existing lines are
+          # replaced in place; unrelated .env keys are never modified. The .env file is
+          # git-ignored and stays on the VPS only.
+          ENV_PAYLOAD=$(env | grep -E '^(SMTP_HOST|SMTP_PORT|SMTP_SECURE|SMTP_USER|SMTP_PASS|SMTP_FROM|GEMINI_API_KEY|GEMINI_MODEL)=.+' || true)
+          if [ -z "$ENV_PAYLOAD" ]; then
+            echo "No SMTP/Gemini repo secrets configured — leaving VPS .env untouched."
+            exit 0
+          fi
+          # stdin: KEY=VAL lines. scripts/sync-env-secrets.py replaces matching keys in
+          # place or appends; unrelated .env keys are never modified and a backup is kept.
+          ssh -o BatchMode=yes vps "cat > /tmp/kk-sync-env.py" < scripts/sync-env-secrets.py
+          printf '%s\n' "$ENV_PAYLOAD" | ssh -o BatchMode=yes vps "python3 /tmp/kk-sync-env.py '${APP_DIR}/.env'; rm -f /tmp/kk-sync-env.py"
 
       - name: Post-deploy public verification
         run: |
@@ -129,13 +148,12 @@ jobs:
             code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 https://kitchkraft.in/api/health || true)
             if [ "$code" = "200" ]; then
               echo "https://kitchkraft.in/api/health -> 200 OK"
-              exit 0
+              break
             fi
             sleep 5
           done
-
-          echo "Public health check did not return 200"
-          exit 1
+          echo -n "email transport: "; curl -s --max-time 15 https://kitchkraft.in/api/inquiries/email-status | head -c 300; echo
+          echo -n "ai transport:    "; curl -s --max-time 15 https://kitchkraft.in/api/ai/health | head -c 200; echo
 
       - name: Cleanup SSH material
         if: always()

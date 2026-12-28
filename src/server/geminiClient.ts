@@ -2,28 +2,50 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import fs from 'fs';
 import path from 'path';
 
+/* ============================================================================
+ * KitchKraft AI Assistant — Gemini client (server-side only)
+ *
+ * Timeout / latency design
+ * ------------------------
+ * - The request is bounded end-to-end by a DEADLINE (default 22 s, override with
+ *   GEMINI_TIMEOUT_MS). The deadline applies to the WHOLE generation attempt
+ *   (model fallback + backoff + the HTTP call), never per model attempt.
+ * - The SDK's own retry layer is DISABLED (attempts: 1). The previous config
+ *   retried 429/5xx 3 times × 45 s per model × 4 models — and, because
+ *   RESOURCE_EXHAUSTED (429) was in the retry list, a quota-exhausted key
+ *   produced a 5 s → 15 s → 45 s wait and surfaced as "took too long".
+ * - Retries are now explicit and fast: at most 2 attempts with a short backoff,
+ *   only for transient network/5xx errors — never for 429 quota errors (retrying
+ *   an exhausted quota only burns more time and never succeeds).
+ * - When the primary model is unavailable (404) or the primary is quota-exhausted,
+ *   the next model is tried. Different Gemini models have separate quota buckets.
+ * ========================================================================== */
+
 let cachedClient: GoogleGenAI | null = null;
 let cachedKey = '';
-let cachedModel = '';
 
-/**
- * Default Gemini model for the KitchKraft Shopping Assistant.
- * Kept in one place so it can be overridden via `GEMINI_MODEL` (PM2 / .env) without a redeploy.
- */
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+/** Models tried in order. Override the first one with GEMINI_MODEL (PM2 / .env). */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
 
-/**
- * Models tried (in order) when the primary model is not available for the configured API key.
- * Stored on the server only — never sent to the browser.
- */
 export const GEMINI_MODEL_FALLBACKS = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
   'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ];
 
-const REQUEST_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 45_000) || 45_000;
+/** End-to-end deadline for one assistant reply (ms). */
+export const DEFAULT_GEMINI_DEADLINE_MS = 22_000;
+/** Max total attempts for transient (non-quota, non-auth) errors. */
+export const MAX_TRANSIENT_ATTEMPTS = 2;
+/** Backoff before a transient retry (ms). */
+export const TRANSIENT_BACKOFF_MS = 700;
+
+const configuredDeadline = Number(process.env.GEMINI_TIMEOUT_MS || 0);
+const DEADLINE_MS =
+  Number.isFinite(configuredDeadline) && configuredDeadline >= 5000
+    ? configuredDeadline
+    : DEFAULT_GEMINI_DEADLINE_MS;
 
 export interface GeminiHealthStatus {
   configured: boolean;
@@ -59,7 +81,6 @@ export function resolveGeminiApiKey(): { key: string; source: 'env' | 'none' } {
   if (envKey && envKey !== 'MY_GEMINI_API_KEY' && envKey !== 'MY_GEMINI_API_KEY_HERE') {
     return { key: envKey, source: 'env' };
   }
-  // Last-resort read of a local .env file when PM2 was started without --env-file.
   const fromFile = readEnvFileValue(path.resolve(process.cwd(), '.env'), 'GEMINI_API_KEY');
   if (fromFile && fromFile !== 'MY_GEMINI_API_KEY') {
     return { key: fromFile, source: 'env' };
@@ -69,6 +90,11 @@ export function resolveGeminiApiKey(): { key: string; source: 'env' | 'none' } {
 
 export function resolveGeminiModel(): string {
   return String(process.env.GEMINI_MODEL || '').trim() || DEFAULT_GEMINI_MODEL;
+}
+
+/** Ordered, de-duplicated list of models to try for this key. */
+export function resolveGeminiModelChain(): string[] {
+  return Array.from(new Set([resolveGeminiModel(), ...GEMINI_MODEL_FALLBACKS]));
 }
 
 /** Non-sensitive fingerprint for diagnostics (never reveals the key). */
@@ -103,19 +129,17 @@ export function getGeminiClient(): GoogleGenAI | null {
   if (!key) return null;
   if (!cachedClient || cachedKey !== key) {
     cachedKey = key;
-    cachedModel = '';
+    const baseUrl = String(process.env.GEMINI_BASE_URL || '').trim();
     cachedClient = new GoogleGenAI({
       apiKey: key,
       httpOptions: {
-        timeout: REQUEST_TIMEOUT_MS,
-        retryOptions: {
-          attempts: 3,
-          initialDelay: 0.6,
-          maxDelay: 4,
-          expBase: 2,
-          jitter: 1,
-          httpStatusCodes: [408, 429, 500, 502, 503, 504],
-        },
+        // Per-HTTP-call cap is smaller than the overall deadline so one stalled
+        // request cannot eat the whole budget.
+        timeout: Math.max(3000, Math.min(DEADLINE_MS, 15_000)),
+        // Retries are handled explicitly below (bounded, quota-aware).
+        retryOptions: { attempts: 1 },
+        // Optional custom endpoint (used only for local/staging verification).
+        ...(baseUrl ? { baseUrl } : {}),
       },
     });
   }
@@ -143,31 +167,63 @@ export class GeminiError extends Error {
   }
 }
 
-function isModelUnavailableError(err: any): boolean {
-  const msg = String(err?.message || '');
-  const status = Number(err?.status || err?.statusCode || 0);
+function errorText(err: any): string {
+  const parts = [err?.message, err?.response?.error?.message, typeof err?.response === 'string' ? err?.response : ''];
+  try {
+    if (err?.error?.message) parts.push(err.error.message);
+  } catch {
+    // ignore
+  }
+  return parts.filter(Boolean).join(' | ');
+}
+
+function errorStatus(err: any): number {
+  return Number(err?.status || err?.statusCode || err?.error?.code || err?.response?.status || 0) || 0;
+}
+
+export function isModelUnavailableError(err: any): boolean {
+  const msg = errorText(err);
+  const status = errorStatus(err);
   return (
     status === 404 ||
     /NOT_FOUND|not found for API version|is not supported for generateContent|models\/[^\s]+ is not found/i.test(msg)
   );
 }
 
-function isQuotaOrRateError(err: any): boolean {
-  const msg = String(err?.message || '');
-  const status = Number(err?.status || err?.statusCode || 0);
+export function isQuotaOrRateError(err: any): boolean {
+  const msg = errorText(err);
+  const status = errorStatus(err);
   return status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg);
 }
 
 function isAuthError(err: any): boolean {
-  const msg = String(err?.message || '');
-  const status = Number(err?.status || err?.statusCode || 0);
+  const msg = errorText(err);
+  const status = errorStatus(err);
   return status === 401 || status === 403 || /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg);
 }
 
 function isTimeoutError(err: any): boolean {
-  const msg = String(err?.message || '');
+  const msg = errorText(err);
   const name = String(err?.name || '');
-  return name === 'AbortError' || /timeout|timed out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/i.test(msg);
+  const code = String(err?.code || '');
+  return (
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    /timeout|timed out|deadline/i.test(msg)
+  );
+}
+
+function isTransientError(err: any): boolean {
+  const status = errorStatus(err);
+  const msg = errorText(err);
+  const code = String(err?.code || '').toUpperCase();
+  if (isQuotaOrRateError(err) || isAuthError(err) || isModelUnavailableError(err)) return false;
+  if (status === 408 || status >= 500) return true;
+  if (code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'EAI_AGAIN' || code === 'ENOTFOUND') return true;
+  if (/network|socket hang up|ECONNRESET|fetch failed|temporarily unavailable/i.test(msg)) return true;
+  return false;
 }
 
 /** Converts any SDK / network failure into a safe, user-facing GeminiError. */
@@ -194,8 +250,8 @@ export function normalizeGeminiError(err: any): GeminiError {
       'timeout'
     );
   }
-  const status = Number(err?.status || err?.statusCode || 0);
-  const msg = String(err?.message || '').slice(0, 300) || 'Failed to generate AI response.';
+  const status = errorStatus(err);
+  const msg = errorText(err).slice(0, 300) || 'Failed to generate AI response.';
   return new GeminiError(msg, status >= 400 && status < 600 ? status : 500, 'upstream_error');
 }
 
@@ -208,17 +264,20 @@ export interface GeminiGenerateOptions {
   systemInstruction: string;
   /** Optional image (base64, no data-URL prefix) for Gemini vision understanding. */
   image?: AssistantImageInput | null;
-  /** Forward declaration of the requested user language for the instruction. */
   temperature?: number;
   maxOutputTokens?: number;
+  /** Override the overall deadline (ms) for tests. */
+  deadlineMs?: number;
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
- * Calls Gemini `generateContent` using the official Google GenAI SDK, with:
- *  - server-side API key only,
- *  - automatic model fallback when the configured model is unavailable for the key,
- *  - a hard per-request timeout,
- *  - structured, secret-free diagnostic logging.
+ * Calls Gemini `generateContent` with:
+ *  - an end-to-end deadline for the whole reply (model fallback + retry included),
+ *  - fast, bounded retries only for transient errors (never for quota/auth),
+ *  - model fallback on 404 / quota-exhausted models (separate quota buckets),
+ *  - secret-free structured diagnostics.
  */
 export async function generateKitchKraftAssistantReply(options: GeminiGenerateOptions): Promise<string> {
   const ai = getGeminiClient();
@@ -230,23 +289,16 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
     );
   }
 
-  const requestedModel = resolveGeminiModel();
-  const modelsToTry = Array.from(new Set([requestedModel, ...GEMINI_MODEL_FALLBACKS]));
-  if (cachedModel && modelsToTry.includes(cachedModel)) {
-    // Prefer the model that already worked for this key.
-    modelsToTry.sort((a, b) => (a === cachedModel ? -1 : b === cachedModel ? 1 : 0));
-  }
+  const deadlineMs = Math.max(3000, options.deadlineMs ?? DEADLINE_MS);
+  const deadlineAt = Date.now() + deadlineMs;
+  const modelsToTry = resolveGeminiModelChain();
 
   const userParts: any[] = [{ text: options.message }];
   if (options.image?.dataBase64) {
     userParts.push({
-      inlineData: {
-        mimeType: options.image.mimeType,
-        data: options.image.dataBase64,
-      },
+      inlineData: { mimeType: options.image.mimeType, data: options.image.dataBase64 },
     });
   }
-
   const contents = [
     ...options.history.map((turn) => ({
       role: turn.role === 'assistant' ? 'model' : 'user',
@@ -255,64 +307,110 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
     { role: 'user', parts: userParts },
   ];
 
-  let lastError: any = null;
   const startedAt = Date.now();
+  let lastError: any = null;
+  let attemptsUsed = 0;
 
-  for (const model of modelsToTry) {
-    // Hard per-request timeout: the SDK's own httpOptions.timeout covers the HTTP layer, and
-    // Promise.race guarantees a bounded wait even if the SDK retries internally.
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => {
-        const e: any = new Error(`Gemini request timed out after ${REQUEST_TIMEOUT_MS}ms`);
-        e.name = 'TimeoutError';
-        reject(e);
-      }, REQUEST_TIMEOUT_MS);
-    });
-    try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction: options.systemInstruction,
-            temperature: options.temperature ?? 0.45,
-            maxOutputTokens: options.maxOutputTokens ?? 1024,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-        timeoutPromise,
-      ]);
+  outer: for (let m = 0; m < modelsToTry.length; m++) {
+    const model = modelsToTry[m];
+    let transientAttempts = 0;
 
-      const text = (response.text || '').trim();
-      if (!text) {
-        lastError = new GeminiError('Assistant returned an empty response. Please try asking again.', 502, 'empty_response');
-        continue;
+    while (true) {
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 250) {
+        // Out of time before we could even start this attempt.
+        if (!lastError) {
+          lastError = Object.assign(new Error(`Gemini reply deadline of ${deadlineMs}ms exceeded`), {
+            name: 'TimeoutError',
+          });
+        }
+        break outer;
       }
-      cachedModel = model;
-      if (model !== requestedModel) {
-        console.warn(`[KitchKraft AI] Primary model "${requestedModel}" unavailable — using fallback "${model}".`);
+
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          const e: any = new Error(`Gemini reply deadline of ${deadlineMs}ms exceeded`);
+          e.name = 'TimeoutError';
+          reject(e);
+        }, remaining);
+      });
+
+      attemptsUsed++;
+      try {
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction: options.systemInstruction,
+              temperature: options.temperature ?? 0.4,
+              maxOutputTokens: options.maxOutputTokens ?? 900,
+              // MINIMAL thinking keeps responses fast for a shopping assistant
+              // (no long chain-of-thought before the first token).
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            },
+          }),
+          timeoutPromise,
+        ]);
+
+        const text = (response.text || '').trim();
+        if (!text) {
+          lastError = new GeminiError('Assistant returned an empty response. Please try asking again.', 502, 'empty_response');
+          break; // try next model
+        }
+        console.info(
+          `[KitchKraft AI] reply ok model=${model} attempt=${attemptsUsed} elapsedMs=${Date.now() - startedAt} chars=${text.length}`
+        );
+        return text;
+      } catch (err: any) {
+        lastError = err;
+
+        if (isModelUnavailableError(err)) {
+          console.warn(`[KitchKraft AI] model=${model} unavailable (404); trying next model.`);
+          break; // next model
+        }
+        if (isQuotaOrRateError(err)) {
+          // Quota is per model — try the next model immediately (separate bucket).
+          console.warn(
+            `[KitchKraft AI] model=${model} quota/rate limited (${errorStatus(err)}); trying next model.`
+          );
+          break; // next model
+        }
+        if (isAuthError(err)) {
+          console.error(`[KitchKraft AI] model=${model} auth failed (${errorStatus(err)}); aborting.`);
+          break outer; // auth errors won't be fixed by another model
+        }
+        if (isTransientError(err) && transientAttempts + 1 < MAX_TRANSIENT_ATTEMPTS) {
+          transientAttempts++;
+          const backoff = TRANSIENT_BACKOFF_MS;
+          if (deadlineAt - Date.now() > backoff + 500) {
+            console.warn(
+              `[KitchKraft AI] model=${model} transient error (${errorStatus(err)}); retry ${transientAttempts} after ${backoff}ms.`
+            );
+            await sleep(backoff);
+            continue; // retry same model
+          }
+        }
+        console.warn(
+          `[KitchKraft AI] model=${model} failed status=${errorStatus(err)} msg=${errorText(err).slice(0, 140)}`
+        );
+        break; // non-transient or attempts exhausted → next model
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
       }
-      console.info(
-        `[KitchKraft AI] reply ok model=${model} elapsedMs=${Date.now() - startedAt} chars=${text.length}`
-      );
-      return text;
-    } catch (err: any) {
-      lastError = err;
-      if (isModelUnavailableError(err)) {
-        console.warn(`[KitchKraft AI] Model "${model}" is not available for this key; trying next fallback.`);
-        continue;
-      }
-      // Auth / quota / timeout errors are not fixed by switching models.
-      break;
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
   }
 
   const normalized = normalizeGeminiError(lastError);
+  // If we hit the deadline after models were unavailable/quota-limited, prefer the most
+  // actionable cause (quota/auth/model) over the generic timeout when we have it.
+  const actionable = lastError && !isTimeoutError(lastError) ? normalizeGeminiError(lastError) : normalized;
+  const finalError = isQuotaOrRateError(lastError)
+    ? actionable
+    : normalized;
   console.error(
-    `[KitchKraft AI] generation failed code=${normalized.code} status=${normalized.statusCode} message=${normalized.message.slice(0, 200)}`
+    `[KitchKraft AI] generation failed code=${finalError.code} status=${finalError.statusCode} model=${modelsToTry[modelsToTry.length - 1]} attempts=${attemptsUsed} elapsedMs=${Date.now() - startedAt}`
   );
-  throw normalized;
+  throw finalError;
 }

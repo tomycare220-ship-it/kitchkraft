@@ -179,12 +179,14 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
               <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-8 h-8" />
               </div>
-              <h3 className="text-base font-black text-slate-900">Enquiry Submitted Successfully</h3>
+              <h3 className="text-base font-black text-slate-900" data-testid="product-enquiry-success-heading">
+                {emailDeliveryStatus === 'sent' ? 'Enquiry Sent Successfully' : 'Enquiry Saved — Email Delivery Pending'}
+              </h3>
               <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
                 Thank you, <strong>{name}</strong>. Your enquiry for <strong>{product.name}</strong> has been logged with our engineering team (Ref: <span className="font-mono font-bold text-slate-800">{submittedRef}</span>).
                 {emailDeliveryStatus === 'sent'
-                  ? ' A confirmation has also been emailed to kitchkraftindustries@gmail.com.'
-                  : ' Our sales team will review it and contact you shortly.'}
+                  ? ' Your enquiry was emailed automatically to kitchkraftindustries@gmail.com.'
+                  : ' The automatic email could not be delivered right now, but our sales team can see it in the dashboard and will contact you shortly.'}
               </p>
               <button
                 type="button"

@@ -6,10 +6,14 @@ import path from 'path';
 import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODEL_FALLBACKS,
+  MAX_TRANSIENT_ATTEMPTS,
   fingerprintSecret,
   getGeminiHealthStatus,
+  isModelUnavailableError,
+  isQuotaOrRateError,
   normalizeGeminiError,
   resolveGeminiApiKey,
+  resolveGeminiModelChain,
 } from './geminiClient.ts';
 
 test('resolveGeminiApiKey returns the env key when set and ignores placeholders', () => {
@@ -89,4 +93,41 @@ test('fingerprintSecret masks short and long secrets', () => {
   assert.equal(fingerprintSecret('abcd1234'), 'len=8');
   const fp = fingerprintSecret('AIza1234567890abcdef');
   assert.equal(fp, 'AIza…cdef (len=20)');
+});
+
+test('isQuotaOrRateError detects 429 / RESOURCE_EXHAUSTED / rate limits across SDK shapes', () => {
+  assert.equal(isQuotaOrRateError({ status: 429, message: 'RESOURCE_EXHAUSTED' }), true);
+  assert.equal(isQuotaOrRateError({ statusCode: 429 }), true);
+  assert.equal(isQuotaOrRateError({ error: { code: 429 } }), true);
+  assert.equal(isQuotaOrRateError({ message: 'Quota exceeded for metric' }), true);
+  assert.equal(isQuotaOrRateError({ status: 500, message: 'internal' }), false);
+  assert.equal(isQuotaOrRateError({ status: 503, message: 'unavailable' }), false);
+});
+
+test('isModelUnavailableError detects 404 / NOT_FOUND model errors', () => {
+  assert.equal(isModelUnavailableError({ status: 404, message: 'models/x is not found' }), true);
+  assert.equal(isModelUnavailableError({ message: 'models/gemini-3.5-flash is not supported for generateContent' }), true);
+  assert.equal(isModelUnavailableError({ status: 429, message: 'RESOURCE_EXHAUSTED' }), false);
+});
+
+test('resolveGeminiModelChain returns de-duplicated chain starting with the configured model', () => {
+  const prev = process.env.GEMINI_MODEL;
+  try {
+    delete process.env.GEMINI_MODEL;
+    const chain = resolveGeminiModelChain();
+    assert.equal(chain[0], DEFAULT_GEMINI_MODEL);
+    assert.equal(new Set(chain).size, chain.length);
+
+    process.env.GEMINI_MODEL = 'gemini-custom-test-model';
+    const custom = resolveGeminiModelChain();
+    assert.equal(custom[0], 'gemini-custom-test-model');
+    assert.equal(new Set(custom).size, custom.length);
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = prev;
+  }
+});
+
+test('transient retry budget is bounded (2 attempts) so a slow model cannot multiply latency', () => {
+  assert.equal(MAX_TRANSIENT_ATTEMPTS, 2);
 });

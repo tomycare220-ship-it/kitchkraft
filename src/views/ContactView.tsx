@@ -140,20 +140,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
   };
 
   const [hasCinematicBg, setHasCinematicBg] = useState(false);
-  const directEmailHref = `mailto:kitchkraftindustries@gmail.com?subject=${encodeURIComponent(
-    `KitchKraft website enquiry - ${formData.name}`
-  )}&body=${encodeURIComponent(
-    [
-      `Name: ${formData.name}`,
-      `Business: ${formData.companyName}`,
-      `Email: ${formData.email}`,
-      `Phone: ${formData.phone}`,
-      `City: ${formData.city}`,
-      `Equipment: ${formData.equipmentInterest}`,
-      '',
-      formData.message,
-    ].join('\n')
-  )}`;
+
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 space-y-10">
@@ -478,32 +465,40 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
               {emailDeliveryStatus === 'sent' ? (
                 <>
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h3 className="font-bold text-slate-900 text-base">Enquiry sent successfully</h3>
+                  <h3 className="font-bold text-slate-900 text-base" data-testid="contact-enquiry-success-heading">
+                    Enquiry sent successfully
+                  </h3>
                   <p className="text-xs text-slate-500">
-                    Your enquiry was emailed to kitchkraftindustries@gmail.com. Our team will contact you shortly.
+                    Your enquiry was delivered automatically to our sales team at{' '}
+                    <strong>kitchkraftindustries@gmail.com</strong>. We will contact you shortly.
                   </p>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h3 className="font-bold text-slate-900 text-base">Enquiry received</h3>
+                  <h3 className="font-bold text-slate-900 text-base" data-testid="contact-enquiry-success-heading">
+                    Enquiry saved — email delivery pending
+                  </h3>
                   <p className="text-xs text-slate-500">
-                    Your enquiry was saved and is visible to our sales team. If you would like a copy sent directly
-                    from your mailbox, email{' '}
-                    <a href={directEmailHref} className="font-bold text-blue-700 hover:underline">
-                      kitchkraftindustries@gmail.com
+                    Your enquiry has been saved and is visible to our sales team. The automatic email notification
+                    could not be delivered right now, so our team has been alerted to check it in the dashboard and
+                    will contact you shortly. You can also reach us directly at{' '}
+                    <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
+                      {settings.phone}
                     </a>
                     .
                   </p>
                 </>
               )}
-              <p className="text-xs text-slate-500">
-                You may also call us directly at{' '}
-                <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
-                  {settings.phone}
-                </a>
-                .
-              </p>
+              {emailDeliveryStatus === 'sent' && (
+                <p className="text-xs text-slate-500">
+                  You may also call us directly at{' '}
+                  <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
+                    {settings.phone}
+                  </a>
+                  .
+                </p>
+              )}
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4 text-xs">

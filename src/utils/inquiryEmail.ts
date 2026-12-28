@@ -157,32 +157,38 @@ export function buildInquiryNotificationEmail(params: {
   const formattedTime = formatSubmissionDateTime(inquiry.submittedAt);
   const customerEmailValidation = validateRecipientEmail(inquiry.email);
 
-  const detailRows: Array<{ label: string; value: string; mono?: boolean }> = [
+  // "Service table" — one structured row per customer/service field the enquiry form
+  // captures. Missing optional values are shown as "—" so the sales desk can clearly
+  // see what the customer did not fill in.
+  const serviceRows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: 'Inquiry ID', value: inquiry.inquiryId, mono: true },
-    { label: 'Customer Name', value: inquiry.customerName },
-    { label: 'Mobile Number', value: inquiry.phone, mono: true },
-    { label: 'Email Address', value: inquiry.email },
+    { label: 'Customer Name', value: inquiry.customerName || '—' },
+    { label: 'Company / Business Name', value: inquiry.companyName?.trim() || '—' },
+    { label: 'Email Address', value: inquiry.email || '—' },
+    { label: 'Mobile Number', value: inquiry.phone || '—', mono: true },
+    { label: 'City / Location', value: inquiry.city?.trim() || '—' },
+    { label: 'Product / Service Interest', value: inquiry.productOrService?.trim() || '—' },
+    { label: 'Submission Date & Time', value: formattedTime },
   ];
 
-  if (inquiry.companyName?.trim()) {
-    detailRows.push({ label: 'Company / Business Name', value: inquiry.companyName.trim() });
-  }
-  if (inquiry.city?.trim()) {
-    detailRows.push({ label: 'City / Location', value: inquiry.city.trim() });
-  }
+  const detailRows = serviceRows;
+  // Extra rows only if present (kept separate from the primary service table)
+  const extraRows: Array<{ label: string; value: string; mono?: boolean }> = [];
   if (inquiry.subject?.trim()) {
-    detailRows.push({ label: 'Inquiry Subject', value: inquiry.subject.trim() });
+    extraRows.push({ label: 'Inquiry Subject', value: inquiry.subject.trim() });
   }
-  if (inquiry.productOrService?.trim()) {
-    detailRows.push({ label: 'Product / Service Interest', value: inquiry.productOrService.trim() });
+  if (inquiry.source?.trim()) {
+    extraRows.push({ label: 'Enquiry Source', value: inquiry.source.trim() });
   }
-  detailRows.push({ label: 'Submission Date & Time', value: formattedTime });
 
   const bodyText = [
     `${companyName.toUpperCase()} — NEW WEBSITE INQUIRY`,
     '====================================================',
     '',
+    'SERVICE ENQUIRY TABLE:',
     ...detailRows.map((row) => `${row.label}: ${row.value}`),
+    '',
+    ...(extraRows.length ? [...extraRows.map((row) => `${row.label}: ${row.value}`), ''] : []),
     '',
     'Complete Message:',
     '----------------------------------------------------',
@@ -193,7 +199,8 @@ export function buildInquiryNotificationEmail(params: {
     `Official Desk: ${companyPhone} | ${companyEmail}`,
   ].join('\n');
 
-  const rowsHtml = detailRows
+  const renderRowsHtml = (rows: Array<{ label: string; value: string; mono?: boolean }>) =>
+    rows
     .map(
       (row) => `
         <tr>
@@ -208,6 +215,9 @@ export function buildInquiryNotificationEmail(params: {
         </tr>`
     )
     .join('');
+
+  const serviceRowsHtml = renderRowsHtml(detailRows);
+  const extraRowsHtml = extraRows.length ? renderRowsHtml(extraRows) : '';
 
   const safeMessageHtml = escapeEmailHtml(inquiry.message || '(No additional message provided)').replace(
     /\r?\n/g,
@@ -235,11 +245,13 @@ export function buildInquiryNotificationEmail(params: {
           A new customer inquiry has been submitted through the official <strong>${escapeEmailHtml(companyName)}</strong> website Contact Us form. All submitted details are listed below:
         </p>
 
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#475569;margin:0 0 8px;">Service Enquiry Table</div>
         <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
           <tbody>
-            ${rowsHtml}
+            ${serviceRowsHtml}
           </tbody>
         </table>
+        ${extraRowsHtml ? `<table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-top:10px;"><tbody>${extraRowsHtml}</tbody></table>` : ''}
 
         <div style="margin-top:18px;border:1px solid #cbd5e1;border-left:4px solid #07834B;border-radius:10px;background:#f8fafc;padding:14px 16px;">
           <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#065f46;margin-bottom:8px;">
