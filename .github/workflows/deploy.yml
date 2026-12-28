@@ -142,6 +142,14 @@ jobs:
           ssh -o BatchMode=yes vps "cat > /tmp/kk-sync-env.py" < scripts/sync-env-secrets.py
           printf '%s\n' "$ENV_PAYLOAD" | ssh -o BatchMode=yes vps "python3 /tmp/kk-sync-env.py '${APP_DIR}/.env'; rm -f /tmp/kk-sync-env.py"
 
+      - name: Deploy (DB backup, Bun install, build, PM2 reload, health check)
+        env:
+          VPS_APP_PATH: ${{ secrets.VPS_APP_PATH }}
+        run: |
+          set -euo pipefail
+          APP_DIR="${VPS_APP_PATH:-/var/www/kitchkraft}"
+          ssh -o BatchMode=yes vps "APP_DIR='${APP_DIR}' bash -s" < deploy/deploy.sh
+
       - name: Post-deploy public verification
         run: |
           for i in $(seq 1 10); do
