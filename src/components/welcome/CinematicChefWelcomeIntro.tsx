@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pause,
   Play,
@@ -14,7 +14,12 @@ import {
   setVisitorWelcomeMutePreference,
 } from '../../utils/chefWelcomeConfig';
 import { OFFICIAL_LOGO_URL } from '../../utils/companyProfile';
-import { CinematicChefWelcomeCanvas } from './CinematicChefWelcomeCanvas';
+
+// Three.js + WebGL welcome stage is loaded on demand (only when the overlay is actually
+// opened) so the main bundle and first paint are not held back by ~600 KB of 3D code.
+const CinematicChefWelcomeCanvas = lazy(() =>
+  import('./CinematicChefWelcomeCanvas').then((m) => ({ default: m.CinematicChefWelcomeCanvas }))
+);
 
 interface CinematicChefWelcomeIntroProps {
   config: ChefWelcomeConfig;
@@ -464,15 +469,23 @@ export const CinematicChefWelcomeIntro: React.FC<CinematicChefWelcomeIntroProps>
       {/* Main 3D WebGL Stage OR Static Studio Photographic Fallback */}
       <div className="absolute inset-0 z-10">
         {!webglUnavailable && !reducedMotion ? (
-          <CinematicChefWelcomeCanvas
-            config={config}
-            companyLogoUrl={companyLogoUrl}
-            progressRef={progressRef}
-            isPausedRef={isPausedRef}
-            isSpeakingRef={isSpeakingRef}
-            reducedMotion={reducedMotion}
-            onWebglUnavailable={handleWebglUnavailable}
-          />
+          <Suspense
+            fallback={
+              <div className="w-full h-full flex items-center justify-center">
+                <div className="w-9 h-9 rounded-full border-2 border-emerald-400/30 border-t-emerald-400 animate-spin" aria-label="Loading 3D stage" />
+              </div>
+            }
+          >
+            <CinematicChefWelcomeCanvas
+              config={config}
+              companyLogoUrl={companyLogoUrl}
+              progressRef={progressRef}
+              isPausedRef={isPausedRef}
+              isSpeakingRef={isSpeakingRef}
+              reducedMotion={reducedMotion}
+              onWebglUnavailable={handleWebglUnavailable}
+            />
+          </Suspense>
         ) : (
           /* High-Fidelity Static Studio Fallback for Reduced Motion or Non-WebGL Browsers */
           <div

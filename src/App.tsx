@@ -46,8 +46,47 @@ import { useSmoothScrollPerformance } from './hooks/useSmoothScrollPerformance';
 import { useOrderRealtime } from './hooks/useOrderRealtime';
 
 const PageLoader = () => (
-  <div className="min-h-[40vh] flex items-center justify-center" aria-label="Loading page">
-    <div className="w-8 h-8 rounded-full border-2 border-slate-200 border-t-amber-500 animate-spin" />
+  <div
+    className="min-h-[40vh] max-w-5xl mx-auto px-4 py-10 space-y-4"
+    aria-label="Loading page"
+    role="status"
+    aria-live="polite"
+  >
+    {/* Content-shaped skeleton so the page paints immediately instead of a spinner */}
+    <div className="h-8 w-2/3 max-w-md rounded-lg bg-slate-200/70 animate-pulse" />
+    <div className="h-4 w-1/2 max-w-sm rounded bg-slate-200/60 animate-pulse" />
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 pt-2">
+      {Array.from({ length: 8 }).map((_, i) => (
+        <div key={i} className="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
+          <div className="aspect-[4/3] w-full rounded-xl bg-slate-100 animate-pulse" />
+          <div className="h-3 w-3/4 rounded bg-slate-200/80 animate-pulse" />
+          <div className="h-3 w-1/2 rounded bg-slate-200/60 animate-pulse" />
+          <div className="h-7 w-full rounded-lg bg-slate-100 animate-pulse" />
+        </div>
+      ))}
+    </div>
+    <span className="sr-only">Loading page</span>
+  </div>
+);
+
+/**
+ * First-paint placeholder rendered synchronously while the lazy HomeView chunk downloads.
+ * Avoids a blank screen on slow mobile connections.
+ */
+const HomeViewSkeleton = () => (
+  <div className="w-full" aria-hidden="true">
+    <div className="relative h-[46vh] min-h-[260px] w-full bg-gradient-to-br from-[#0B2D5C] via-[#123A6B] to-[#07834B]">
+      <div className="absolute inset-x-0 bottom-0 p-6 sm:p-10 max-w-7xl mx-auto space-y-3">
+        <div className="h-4 w-40 rounded bg-white/20 animate-pulse" />
+        <div className="h-8 sm:h-10 w-3/4 max-w-2xl rounded-lg bg-white/20 animate-pulse" />
+        <div className="h-4 w-1/2 max-w-md rounded bg-white/15 animate-pulse" />
+      </div>
+    </div>
+    <div className="max-w-7xl mx-auto px-4 py-8 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      {Array.from({ length: 10 }).map((_, i) => (
+        <div key={i} className="h-24 rounded-2xl bg-slate-100 animate-pulse" />
+      ))}
+    </div>
   </div>
 );
 
@@ -185,6 +224,9 @@ export default function App() {
   const [welcomePopupBundle, setWelcomePopupBundle] = useState<WelcomePopupPublicBundle | null>(null);
   const [chefWelcomeConfig, setChefWelcomeConfig] = useState<ChefWelcomeConfig | null>(null);
   const [isChefWelcomeOpen, setIsChefWelcomeOpen] = useState<boolean>(false);
+  // Tracks whether the server catalog has been loaded yet so the Home hero can show
+  // a skeleton for product-dependent sections instead of blocking first paint.
+  const [catalogLoaded, setCatalogLoaded] = useState<boolean>(false);
   const [adminLoginInitialRole, setAdminLoginInitialRole] = useState<EmployeeRole>('super_admin');
 
   // User & Order State
@@ -337,6 +379,7 @@ export default function App() {
 
   // Load backend data & validate session on startup
   useEffect(() => {
+    let cancelled = false;
     async function init() {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
@@ -345,54 +388,75 @@ export default function App() {
 
       let verifiedUser: UserSession | null = null;
       try {
-        const [cats, prods, sets, cmpSettings, pubCms, pubBundle, pubTestimonials, pubPopup, pubChefWelcome] = await Promise.all([
+        // Critical path first: categories + products + settings are needed to render the
+        // page. Everything else (CMS, testimonials, popups, welcome overlay) loads
+        // asynchronously afterwards so first paint is never blocked by 6 extra requests.
+        const [cats, prods, sets] = await Promise.all([
           api.getCategories(),
           api.getProducts(),
           api.getSettings(),
+        ]);
+        if (cancelled) return;
+        if (cats && cats.length) setCategories(cats);
+        if (prods && prods.length) setProducts(prods);
+        if (sets) setSettings(sets);
+        setCatalogLoaded(true);
+
+        // Non-critical data — fetched in parallel, never blocks rendering.
+        void Promise.all([
           api.getCompareSettings().catch(() => null),
           api.getPublishedWebsiteCms().catch(() => null),
           api.getPublishedWebsiteBundle().catch(() => null),
           api.getPublicTestimonials().catch(() => null),
           api.getPublicWelcomePopup().catch(() => null),
           api.getPublishedChefWelcomeConfig().catch(() => null),
-        ]);
-        if (cats && cats.length) setCategories(cats);
-        if (prods && prods.length) setProducts(prods);
-        if (sets) setSettings(sets);
-        if (cmpSettings?.maxCompareItems) setMaxCompareLimit(cmpSettings.maxCompareItems);
-        if (pubCms) setWebsiteCms(pubCms);
-        if (pubBundle) setPublishedWebsiteBundle(pubBundle);
-        if (pubTestimonials) {
-          setPublicTestimonials(pubTestimonials.testimonials || []);
-          setTestimonialsSettings(pubTestimonials.settings || null);
-        }
-        if (pubPopup) {
-          setWelcomePopupBundle(pubPopup);
-        }
-        const resolvedWelcomeCfg =
-          pubChefWelcome?.config || createDefaultChefWelcomeConfig(sets?.logoUrl);
-        setChefWelcomeConfig(resolvedWelcomeCfg);
-        const isDirectAdminOrStaff =
-          path === '/admin' ||
-          path.startsWith('/admin/') ||
-          hash === '#admin' ||
-          viewParam === 'admin' ||
-          path === '/staff-login' ||
-          path === '/staff-portal' ||
-          viewParam === 'staff-portal' ||
-          path.startsWith('/verify-invoice/');
-        if (!isDirectAdminOrStaff && shouldShowChefWelcomeIntro(resolvedWelcomeCfg)) {
-          setIsChefWelcomeOpen(true);
-        }
+        ]).then(
+          ([cmpSettings, pubCms, pubBundle, pubTestimonials, pubPopup, pubChefWelcome]) => {
+            if (cmpSettings?.maxCompareItems) setMaxCompareLimit(cmpSettings.maxCompareItems);
+            if (pubCms) setWebsiteCms(pubCms);
+            if (pubBundle) setPublishedWebsiteBundle(pubBundle);
+            if (pubTestimonials) {
+              setPublicTestimonials(pubTestimonials.testimonials || []);
+              setTestimonialsSettings(pubTestimonials.settings || null);
+            }
+            if (pubPopup) setWelcomePopupBundle(pubPopup);
 
-        // Verify persisted auth token against server
+            const resolvedWelcomeCfg =
+              pubChefWelcome?.config || createDefaultChefWelcomeConfig(sets?.logoUrl);
+            setChefWelcomeConfig(resolvedWelcomeCfg);
+
+            const isDirectAdminOrStaff =
+              path === '/admin' ||
+              path.startsWith('/admin/') ||
+              hash === '#admin' ||
+              viewParam === 'admin' ||
+              path === '/staff-login' ||
+              path === '/staff-portal' ||
+              viewParam === 'staff-portal' ||
+              path.startsWith('/verify-invoice/');
+            // Respect pre-existing visitors: the cinematic welcome only plays when the admin
+            // configured a frequency that allows it (once_per_session by default), never on
+            // every internal navigation, and never on admin/staff/verify routes.
+            if (!isDirectAdminOrStaff && shouldShowChefWelcomeIntro(resolvedWelcomeCfg)) {
+              setIsChefWelcomeOpen(true);
+            }
+          }
+        );
+      } catch (err) {
+        if (cancelled) return;
+        console.warn('Backend API warming up, using local state:', err);
+        setCatalogLoaded(true);
+      }
+
+      try {
+        // Verify persisted auth token against server (never blocks public render above).
         if (getAuthToken()) {
           verifiedUser = await api.getCurrentSession();
           if (verifiedUser) {
             setCurrentUser(verifiedUser);
             localStorage.setItem('kk_user', JSON.stringify(verifiedUser));
             if (verifiedUser.role === 'customer') {
-              await syncCustomerLists();
+              void syncCustomerLists();
             }
           } else {
             setCurrentUser(null);
@@ -401,8 +465,9 @@ export default function App() {
           }
         }
       } catch (err) {
-        console.warn('Backend API warming up, using local state:', err);
+        if (!cancelled) console.warn('Session verification skipped:', err);
       }
+      if (cancelled) return;
 
       // Strict URL/role guard for Admin Portal paths (/admin, /admin/super-admin, /admin/sales-manager, /admin/accountant)
       const requestedRoleFromUrl: EmployeeRole | null =
@@ -525,7 +590,10 @@ export default function App() {
         setActiveView('about');
       }
     }
-    init();
+    void init();
+    return () => {
+      cancelled = true;
+    };
   }, [syncCustomerLists, showToast]);
 
   const refreshPublicProducts = useCallback(async () => {
@@ -1310,6 +1378,14 @@ export default function App() {
           whatsappConfig={settings.whatsappChat}
           activeView={activeView}
           onNavigate={handleNavigate}
+          products={products}
+          categories={categories}
+          currentUser={currentUser}
+          onAddToCart={handleAddToCart}
+          onBuyNow={handleBuyNow}
+          onViewProduct={handleOpenProductDetails}
+          onToggleCompare={handleToggleCompare}
+          compareIds={compareIds}
         />
       </BrandLogoProvider>
       </HeadingAnimationProvider>
@@ -1319,7 +1395,7 @@ export default function App() {
   }
 
   return (
-    <Suspense fallback={<PageLoader />}>
+    <Suspense fallback={activeView === 'home' ? <HomeViewSkeleton /> : <PageLoader />}>
     <ThemeProvider settings={settings.digitalHeader}>
     <HeadingAnimationProvider settings={publishedWebsiteBundle?.globalSettings?.headingAnimation}>
     <BrandLogoProvider logoUrl={settings.logoUrl} companyName={settings.companyName}>
@@ -1397,6 +1473,7 @@ export default function App() {
           <HomeView
             categories={categories}
             products={products}
+            catalogLoaded={catalogLoaded}
             settings={settings}
             websiteCms={websiteCms}
             pageContent={publishedWebsiteBundle?.pages?.home || null}
@@ -1768,13 +1845,21 @@ export default function App() {
         activeCategory={viewParams?.category}
       />
 
-      {/* Global KitchKraft AI Assistant Floating Button (Automatically Opposite WhatsApp) */}
+      {/* Global KitchKraft AI Shopping Assistant (Automatically Opposite WhatsApp) */}
       <FloatingAIAssistantButton
         whatsappConfig={settings.whatsappChat}
         activeView={activeView}
         activeCategory={viewParams?.category}
         onNavigate={handleNavigate}
         hidden={Boolean(chefWelcomeConfig && isChefWelcomeOpen)}
+        products={products}
+        categories={categories}
+        currentUser={currentUser}
+        onAddToCart={handleAddToCart}
+        onBuyNow={handleBuyNow}
+        onViewProduct={handleOpenProductDetails}
+        onToggleCompare={handleToggleCompare}
+        compareIds={compareIds}
       />
 
       {/* 3D Cinematic Chef Welcome Introduction Overlay (Configurable in Super Admin) */}

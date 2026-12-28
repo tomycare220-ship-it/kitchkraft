@@ -12,6 +12,16 @@
     <link rel="icon" type="image/png" href="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <!-- Preload ONLY the above-the-fold hero image (WebP 1600w variant, with original fallback) -->
+    <link
+      rel="preload"
+      as="image"
+      type="image/webp"
+      href="/images/rekk/indian-train-dining-experience-1600.webp"
+      imagesrcset="/images/rekk/indian-train-dining-experience-960.webp 960w, /images/rekk/indian-train-dining-experience-1600.webp 1600w"
+      imagesizes="(max-width: 1023px) 100vw, 50vw"
+      fetchpriority="high"
+    />
     <!-- Non-blocking font load: first paint is not held back if the font CDN is slow. -->
     <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Orbitron:wght@600;700;800&family=Philosopher:wght@700&family=Playfair+Display:wght@600;700;800;900&family=Poppins:wght@500;600;700;800;900&family=Share+Tech+Mono&display=swap" onload="this.onload=null;this.rel='stylesheet'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Orbitron:wght@600;700;800&family=Philosopher:wght@700&family=Playfair+Display:wght@600;700;800;900&family=Poppins:wght@500;600;700;800;900&family=Share+Tech+Mono&display=swap"></noscript>
@@ -65,6 +75,23 @@
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased font-['Inter',sans-serif] selection:bg-blue-600 selection:text-white">
     <div id="root"></div>
+    <!--
+      Lightweight static boot splash: paints instantly from HTML/CSS (zero JS), then is
+      removed on the first React frame. It replaces the previous blocking full-screen 3D
+      loader (which had to download Three.js + build the WebGL scene before content appeared).
+      The element is purely decorative and does not block interaction once #root renders.
+    -->
+    <style>
+      #kk-boot-splash{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#07172f 0%,#0b2d5c 45%,#07834b 100%);transition:opacity .35s ease;pointer-events:none}
+      #kk-boot-splash .kk-boot-mark{width:46px;height:46px;border-radius:50%;border:3px solid rgba(255,255,255,.18);border-top-color:#34d399;animation:kk-boot-spin .8s linear infinite}
+      #kk-boot-splash .kk-boot-label{margin-left:14px;color:#fff;font:600 13px/1.2 Inter,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;opacity:.9}
+      @keyframes kk-boot-spin{to{transform:rotate(360deg)}}
+      @media (prefers-reduced-motion:reduce){#kk-boot-splash .kk-boot-mark{animation:none;border-top-color:#34d399}}
+    </style>
+    <div id="kk-boot-splash" aria-hidden="true">
+      <span class="kk-boot-mark"></span>
+      <span class="kk-boot-label">KitchKraft</span>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

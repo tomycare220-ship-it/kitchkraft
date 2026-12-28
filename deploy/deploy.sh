@@ -171,7 +171,25 @@ rm -rf -- "$APP_DIR/dist"
 "$BUN_BIN" run build || deploy_failed
 
 log "Reloading PM2..."
-"$PM2_BIN" reload "$PM2_APP" --update-env || deploy_failed
+# Export every key from .env (using the same parser as above) so the reloaded process
+# always receives the production secrets (SMTP_*, GEMINI_API_KEY, Razorpay keys...).
+# `pm2 reload` alone only refreshes env if the process originally started with it.
+while IFS= read -r env_line || [ -n "$env_line" ]; do
+  env_key="${env_line%%=*}"
+  case "$env_key" in
+    ''|\#*) continue ;;
+  esac
+  env_key="${env_key#export }"; env_key="$(printf '%s' "$env_key" | tr -d '[:space:]')"
+  case "$env_key" in
+    ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;;
+  esac
+  env_val="$(env_value "$env_key" || true)"
+  export "$env_key=$env_val"
+done < "$APP_DIR/.env"
+if ! "$PM2_BIN" reload "$PM2_APP" --update-env; then
+  log "pm2 reload failed — falling back to restart with .env loaded"
+  "$PM2_BIN" restart "$PM2_APP" --update-env || deploy_failed
+fi
 
 log "Checking application health..."
 health_check || deploy_failed

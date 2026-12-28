@@ -131,6 +131,7 @@ import {
   UserActivityLogEntry,
 } from '../types';
 import type { Catalog3DIntegrationReport } from './plannerMath';
+import type { AiAssistantResponsePayload } from './aiShoppingEngine';
 
 const AUTH_TOKEN_KEY = 'kk_auth_token';
 
@@ -654,15 +655,25 @@ export const api = {
     success: boolean;
     leadId: string;
     message: string;
-    emailNotification?: { status: 'sent' | 'failed' | 'disabled'; logId?: string };
+    emailNotification?: {
+      status: 'sent' | 'failed' | 'disabled';
+      logId?: string;
+      errorCode?: string;
+      recipientEmail?: string;
+    };
   }> {
     const res = await fetch('/api/inquiries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to submit product enquiry');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const error: any = new Error(data.error || 'Failed to submit product enquiry');
+      error.status = res.status;
+      error.duplicate = Boolean(data.duplicate);
+      throw error;
+    }
     return data;
   },
 
@@ -5270,12 +5281,14 @@ export const api = {
     });
   },
 
-  // KitchKraft AI Assistant Chat (Server-Side Gemini API)
+  // KitchKraft AI Shopping Assistant Chat (Server-Side Gemini API, live catalog grounded)
   async askKitchKraftAssistant(payload: {
     message: string;
     history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     pageContext?: string;
-  }): Promise<{ reply: string }> {
+    language?: 'en' | 'hi' | 'hinglish';
+    image?: { mimeType: string; dataBase64: string } | null;
+  }): Promise<AiAssistantResponsePayload> {
     const res = await fetch('/api/ai/assistant-chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5285,7 +5298,26 @@ export const api = {
     if (!res.ok || !data.reply) {
       throw new Error(data.error || `AI Assistant request failed (HTTP ${res.status}).`);
     }
-    return { reply: String(data.reply) };
+    return {
+      reply: String(data.reply),
+      language: data.language === 'hi' || data.language === 'hinglish' ? data.language : 'en',
+      products: Array.isArray(data.products) ? data.products : [],
+      comparison: data.comparison || null,
+      enquiryDraft: data.enquiryDraft || null,
+      catalogConnected: Boolean(data.catalogConnected),
+      model: String(data.model || ''),
+    };
+  },
+
+  async getAiAssistantHealth(): Promise<{
+    configured: boolean;
+    model: string;
+    provider: string;
+    catalogConnected: boolean;
+  }> {
+    const res = await fetch('/api/ai/health');
+    if (!res.ok) throw new Error('AI health check failed');
+    return res.json();
   },
 };
 

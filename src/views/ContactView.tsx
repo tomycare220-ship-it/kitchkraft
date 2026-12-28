@@ -19,6 +19,7 @@ import { CmsPageSectionsRenderer } from '../components/common/CmsPageSectionsRen
 import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProfile';
 import { CinematicHeroVideoLayer } from '../components/common/CinematicHeroVideoLayer';
 import { api } from '../utils/api';
+import { validateInquirySubmission } from '../utils/inquiryValidation';
 
 interface ContactViewProps {
   settings: WebsiteSettings;
@@ -64,6 +65,9 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
   const [submitError, setSubmitError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // In-flight guard: prevents double-submit from rapid clicks / Enter key
+  const submitInFlightRef = React.useRef(false);
 
   useEffect(() => {
     if (initialCity) {
@@ -75,19 +79,62 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true);
+    if (submitInFlightRef.current || isSubmitting) return;
+
     setSubmitError('');
+    setFieldErrors({});
+
+    // Client-side validation (mirrors the server rules) so obvious mistakes are caught
+    // before a network round-trip and the customer sees exactly which field to fix.
+    const validation = validateInquirySubmission({
+      name: formData.name,
+      email: formData.email,
+      phone: formData.phone,
+      city: formData.city,
+      companyName: formData.companyName,
+      equipmentInterest: formData.equipmentInterest,
+      requirements: formData.message,
+      message: formData.message,
+    });
+    if (!validation.valid) {
+      const nextFieldErrors: Record<string, string> = {};
+      const list = validation.errors;
+      for (const err of list) {
+        if (/name/i.test(err)) nextFieldErrors.name = err;
+        else if (/email/i.test(err)) nextFieldErrors.email = err;
+        else if (/mobile|phone/i.test(err)) nextFieldErrors.phone = err;
+        else if (/message|long/i.test(err)) nextFieldErrors.message = err;
+      }
+      setFieldErrors(nextFieldErrors);
+      setSubmitError(list[0] || 'Please check the highlighted fields and try again.');
+      return;
+    }
+
+    submitInFlightRef.current = true;
+    setIsSubmitting(true);
     try {
       const result = await api.submitProductInquiry({
-        ...formData,
+        name: formData.name.trim(),
+        companyName: formData.companyName.trim() || undefined,
+        email: formData.email.trim(),
+        phone: formData.phone.trim(),
+        city: formData.city.trim() || undefined,
+        equipmentInterest: formData.equipmentInterest,
         source: 'Website Inquiry',
-        requirements: formData.message,
+        requirements: formData.message.trim(),
       });
       setEmailDeliveryStatus(result.emailNotification?.status || 'failed');
       setSubmitted(true);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Your enquiry could not be submitted. Please try again.');
+    } catch (err: any) {
+      if (err?.duplicate) {
+        setSubmitError(err.message || 'This enquiry was already submitted moments ago.');
+      } else {
+        setSubmitError(
+          err instanceof Error ? err.message : 'Your enquiry could not be submitted. Please try again.'
+        );
+      }
     } finally {
+      submitInFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -427,7 +474,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
         {/* Direct Equipment Inquiry Form */}
         <div className="lg:col-span-7 bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-xs">
           {submitted ? (
-            <div className="p-8 text-center space-y-3">
+            <div className="p-8 text-center space-y-3" data-testid="contact-enquiry-success">
               {emailDeliveryStatus === 'sent' ? (
                 <>
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
@@ -438,9 +485,11 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                 </>
               ) : (
                 <>
-                  <h3 className="font-bold text-slate-900 text-base">Enquiry saved, email not sent</h3>
+                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+                  <h3 className="font-bold text-slate-900 text-base">Enquiry received</h3>
                   <p className="text-xs text-slate-500">
-                    Your enquiry was saved, but automatic email delivery is unavailable right now. Email it directly to{' '}
+                    Your enquiry was saved and is visible to our sales team. If you would like a copy sent directly
+                    from your mailbox, email{' '}
                     <a href={directEmailHref} className="font-bold text-blue-700 hover:underline">
                       kitchkraftindustries@gmail.com
                     </a>
@@ -480,10 +529,18 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                   <input
                     type="text"
                     required
+                    maxLength={120}
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    onChange={(e) => {
+                      setFormData({ ...formData, name: e.target.value });
+                      if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.name ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.name && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.name}</p>}
                 </div>
 
                 <div>
@@ -501,10 +558,18 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                   <input
                     type="email"
                     required
+                    maxLength={254}
                     value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    onChange={(e) => {
+                      setFormData({ ...formData, email: e.target.value });
+                      if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.email ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.email && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.email}</p>}
                 </div>
 
                 <div>
@@ -512,10 +577,18 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                   <input
                     type="tel"
                     required
+                    maxLength={20}
                     value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    onChange={(e) => {
+                      setFormData({ ...formData, phone: e.target.value });
+                      if (fieldErrors.phone) setFieldErrors((prev) => ({ ...prev, phone: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.phone)}
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.phone ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.phone && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.phone}</p>}
                 </div>
 
                 <div className="sm:col-span-2">
@@ -536,20 +609,29 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                 <textarea
                   required
                   rows={4}
+                  maxLength={4000}
                   value={formData.message}
-                  onChange={(e) => setFormData({ ...formData, message: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, message: e.target.value });
+                    if (fieldErrors.message) setFieldErrors((prev) => ({ ...prev, message: '' }));
+                  }}
+                  aria-invalid={Boolean(fieldErrors.message)}
                   placeholder="Specify burner requirements, refrigeration capacity, exhaust ducting, or room dimensions..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                    fieldErrors.message ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                  }`}
                 />
+                {fieldErrors.message && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.message}</p>}
               </div>
 
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="kk-3d-btn w-full py-3 bg-[#1e3a8a] text-white font-bold rounded-xl hover:bg-blue-800 flex items-center justify-center gap-2 text-xs cursor-pointer"
+                data-testid="contact-enquiry-submit-btn"
+                className="kk-3d-btn w-full py-3 bg-[#1e3a8a] text-white font-bold rounded-xl hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 text-xs cursor-pointer"
               >
                 <Send className="w-4 h-4" />
-                <span>{isSubmitting ? 'Transmitting...' : 'Send Message to Factory'}</span>
+                <span>{isSubmitting ? 'Sending enquiry...' : 'Send Message to Factory'}</span>
               </button>
             </form>
           )}

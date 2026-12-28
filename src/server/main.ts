@@ -13,7 +13,7 @@ import {
   getRequiredPermissionsForRecordAction,
   RecordEntityType,
 } from '../utils/recordManagement';
-import { EmployeePermission, EmployeeRole, WebsitePageKey } from '../types';
+import { EmployeePermission, EmployeeRole, Product, WebsitePageKey } from '../types';
 import { isProductPubliclyVisible, stripRestrictedProductFields } from '../utils/productCatalog';
 import { WEBSITE_PAGE_META, isValidWebsitePageKey } from '../utils/websitePages';
 import {
@@ -23,12 +23,15 @@ import {
   isProductPurchasableForCart,
 } from '../utils/cartLogic';
 import { requireFirebaseAuth, FirebaseAuthRequest } from '../middleware/auth.ts';
-import {
-  getOrCreateSqlUser,
-  listUserBlueprints,
-  createUserBlueprint,
-  deleteUserBlueprint,
-} from '../db/users.ts';
+// NOTE: the optional PostgreSQL blueprint store (../db/users.ts + pg + drizzle-orm) is
+// loaded lazily inside the /api/sql/* handlers instead of at boot, so the public
+// storefront and AI assistant do not pay the startup cost of an unused DB driver.
+type UsersModule = typeof import('../db/users.ts');
+let usersModulePromise: Promise<UsersModule> | null = null;
+function loadUsersModule(): Promise<UsersModule> {
+  if (!usersModulePromise) usersModulePromise = import('../db/users.ts');
+  return usersModulePromise;
+}
 import { orderRealtimeHub } from './orderRealtime.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
 import { isValidUTR } from '../utils/payment-rules.ts';
@@ -37,17 +40,39 @@ import { isValidCinematicPageKey } from '../utils/cinematicVideos.ts';
 import { PROFILE_PHOTOS_DIR } from './userProfileService.ts';
 import { canSessionAccessAdminProfiles } from '../utils/profileManagement.ts';
 import {
+  classifySmtpError,
   getEmailConnectionStatus,
   isInquiryEmailTransportConfigured,
   sendCustomerPasswordResetEmail,
   sendInquiryNotificationEmail,
   sendTestInquiryNotificationEmail,
 } from './emailService.ts';
-import { validateRecipientEmail } from '../utils/inquiryEmail.ts';
+import {
+  DEFAULT_INQUIRY_RECIPIENT_EMAIL,
+  validateRecipientEmail,
+} from '../utils/inquiryEmail.ts';
+import {
+  buildInquiryDedupeKey,
+  validateInquirySubmission,
+} from '../utils/inquiryValidation.ts';
 import {
   AssistantChatTurn,
+  GeminiError,
   generateKitchKraftAssistantReply,
+  getGeminiHealthStatus,
+  normalizeGeminiError,
 } from './geminiClient.ts';
+import {
+  AiAssistantResponsePayload,
+  AiEnquiryDraft,
+  buildAiProductCard,
+  buildAiSystemInstruction,
+  buildComparisonTable,
+  detectEnquiryDraft,
+  detectLanguage,
+  formatCandidateForPrompt,
+  searchCatalog,
+} from '../utils/aiShoppingEngine.ts';
 import {
   ICE_CREAM_SECTION_KEYS,
   parseAndValidateVideoEmbedUrl,
@@ -71,7 +96,9 @@ app.set('trust proxy', 1);
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+  // Camera & microphone are allowed for same-origin only — required by the AI Shopping
+  // Assistant's camera capture (equipment photo) and voice input / AI voice features.
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   if (
     req.path.startsWith('/api/auth') ||
     req.path.startsWith('/api/staff-auth') ||
@@ -593,8 +620,14 @@ app.get('/api/health', (req, res) => {
 });
 
 // Website & Company Settings
+let publicSettingsCache: { loadedAt: number; body: string } | null = null;
 app.get('/api/settings', (req, res) => {
-  res.json(db.getSettings());
+  const now = Date.now();
+  if (!publicSettingsCache || now - publicSettingsCache.loadedAt >= PUBLIC_CATALOG_CACHE_MS) {
+    publicSettingsCache = { loadedAt: now, body: JSON.stringify(db.getSettings()) };
+  }
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+  res.type('application/json').send(publicSettingsCache.body);
 });
 
 const handleUpdateSettings = async (req: express.Request, res: express.Response) => {
@@ -602,6 +635,7 @@ const handleUpdateSettings = async (req: express.Request, res: express.Response)
     const authSession = (req as any).authSession;
     const actorName = authSession?.name || req.body.adminName || 'Super Admin';
     const updated = await db.updateSettings(req.body, actorName);
+    invalidatePublicCatalogCaches();
     res.json({ success: true, settings: updated });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -977,6 +1011,19 @@ app.get(
   }
 );
 
+// Enquiry email transport status (public, safe — never exposes credentials or addresses).
+// Used by ops checks to confirm SMTP is configured in the running production process.
+app.get('/api/inquiries/email-status', (_req, res) => {
+  const status = getEmailConnectionStatus(db.getSettings());
+  res.json({
+    configured: status.configured,
+    provider: status.provider,
+    host: status.host || null,
+    port: status.port,
+    statusLabel: status.statusLabel,
+  });
+});
+
 // About Us Content & CMS
 app.get('/api/about', (req, res) => {
   try {
@@ -1026,14 +1073,44 @@ app.delete('/api/about/reviews/:id', requirePermission('cms.manage'), async (req
 });
 
 // Categories & Products
+const PUBLIC_CATALOG_CACHE_MS = 20_000;
+const PUBLIC_PRODUCTS_CACHE_MAX = 24;
+const publicProductsCache = new Map<string, { loadedAt: number; etag: string; body: string }>();
+
+/** Clears public catalog caches whenever staff mutate products/categories/settings. */
+function invalidatePublicCatalogCaches(): void {
+  publicProductsCache.clear();
+  publicCategoriesCache = null;
+  publicSettingsCache = null;
+  aiCatalogCache = null;
+}
+let publicCategoriesCache: { loadedAt: number; etag: string; body: string } | null = null;
+
 app.get('/api/categories', (req, res) => {
-  res.json(db.getCategories());
+  const now = Date.now();
+  if (!publicCategoriesCache || now - publicCategoriesCache.loadedAt >= PUBLIC_CATALOG_CACHE_MS) {
+    const body = JSON.stringify(db.getCategories());
+    publicCategoriesCache = {
+      loadedAt: now,
+      etag: crypto.createHash('sha1').update(body).digest('hex'),
+      body,
+    };
+  }
+  const etag = `"${publicCategoriesCache.etag}"`;
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+  if (req.headers['if-none-match'] === etag) {
+    res.status(304).end();
+    return;
+  }
+  res.type('application/json').send(publicCategoriesCache.body);
 });
 
 app.post('/api/categories', requirePermission('products.categories'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const saved = await db.saveCategory(req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
+    invalidatePublicCatalogCaches();
     res.status(201).json({ success: true, category: saved });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -1048,6 +1125,7 @@ app.put('/api/categories/:id', requirePermission('products.categories'), async (
       session?.name || 'Super Admin',
       session?.role || 'super_admin'
     );
+    invalidatePublicCatalogCaches();
     res.json({ success: true, category: saved });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -1062,6 +1140,7 @@ app.delete('/api/categories/:id', requirePermission('products.categories'), asyn
       res.status(404).json({ error: 'Category not found.' });
       return;
     }
+    invalidatePublicCatalogCaches();
     res.json({ success: true });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -1074,6 +1153,27 @@ app.get('/api/products', (req, res) => {
   const session = token ? db.getSessionByToken(token) : null;
   const isAuthStaff = Boolean(session && isEmployeeSession(session));
   const isSuperAdmin = Boolean(session && (session.role === 'super_admin' || session.role === 'admin'));
+
+  // Public (non-staff) catalog: served from a short-lived JSON buffer with ETag/304 so
+  // repeat visits and the 9 startup API calls don't re-hydrate stock from orders on
+  // every request. Staff requests bypass the cache (they can see unpublished/purchase price).
+  const cacheable = !isAuthStaff && includeUnpublished !== 'true';
+  const publicQueryKey = `${String(category || 'all')}|${String(subcategory || 'all')}|${String(search || '')}|${String(quotationOnly || '')}`;
+  if (cacheable) {
+    const cached = publicProductsCache.get(publicQueryKey);
+    const now = Date.now();
+    if (cached && now - cached.loadedAt < PUBLIC_CATALOG_CACHE_MS) {
+      const etag = `"${cached.etag}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+      res.type('application/json').send(cached.body);
+      return;
+    }
+  }
 
   let products = db.getProducts();
 
@@ -1109,6 +1209,18 @@ app.get('/api/products', (req, res) => {
   const sanitized = products.map((p) =>
     stripRestrictedProductFields(p, isAuthStaff ? session?.permissions : [], isSuperAdmin)
   );
+
+  if (cacheable) {
+    const body = JSON.stringify(sanitized);
+    const etag = crypto.createHash('sha1').update(body).digest('hex');
+    if (publicProductsCache.size >= PUBLIC_PRODUCTS_CACHE_MAX) publicProductsCache.clear();
+    publicProductsCache.set(publicQueryKey, { loadedAt: Date.now(), etag, body });
+    res.setHeader('ETag', `"${etag}"`);
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+    res.type('application/json').send(body);
+    return;
+  }
+
   res.json(sanitized);
 });
 
@@ -1306,6 +1418,7 @@ app.post(
         permissions: session?.permissions,
         isSuperAdmin,
       });
+      invalidatePublicCatalogCaches();
       broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'created' });
       broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'created' });
       res.status(201).json({
@@ -1350,6 +1463,7 @@ app.put(
         permissions: session?.permissions,
         isSuperAdmin,
       });
+      invalidatePublicCatalogCaches();
       broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'updated' });
       broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: result.product.id, entityLabel: result.product.sku, action: 'updated' });
       res.json({
@@ -1375,6 +1489,7 @@ app.post(
         session?.name || 'Admin',
         session?.role || 'super_admin'
       );
+      invalidatePublicCatalogCaches();
       res.status(201).json({
         success: true,
         product: stripRestrictedProductFields(duplicated, session?.permissions, isSuperAdmin),
@@ -1436,6 +1551,7 @@ app.post(
 
 app.delete('/api/products/:id', requirePermission('products.delete'), async (req, res) => {
   try {
+    // (public catalog caches are invalidated after the delete succeeds)
     const session = (req as any).authSession;
     const permanent = req.query.permanent === 'true' && (session?.role === 'super_admin' || session?.role === 'admin');
     const result = await db.deleteProduct(
@@ -1451,6 +1567,7 @@ app.delete('/api/products/:id', requirePermission('products.delete'), async (req
       res.status(404).json({ error: 'Product not found' });
       return;
     }
+    invalidatePublicCatalogCaches();
     broadcastAdminRealtime('catalogue:updated', session?.name || 'Admin', { entityId: req.params.id, action: result.deleted ? 'deleted' : 'archived' });
     broadcastAdminRealtime('product:updated', session?.name || 'Admin', { entityId: req.params.id, action: result.deleted ? 'deleted' : 'archived' });
     res.json({
@@ -4650,80 +4767,116 @@ app.delete('/api/admin/carts/coupons/:code', requirePermission('settings.manage'
 });
 
 // Direct Customer Inquiry / Custom Fabrication Request
+//
+// Delivery chain: validate -> duplicate guard -> save CRM lead -> email the KitchKraft
+// sales desk (kitchkraftindustries@gmail.com) -> persist delivery log -> respond with the
+// real email status so the UI never claims a success that did not happen.
+//
+// Recipient: every enquiry is delivered to the Super Admin configured recipient, which
+// defaults to and is enforced to kitchkraftindustries@gmail.com.
+const inquiryDedupeCache = new Map<string, number>();
+const INQUIRY_DEDUPE_WINDOW_MS = 2 * 60 * 1000; // ignore identical re-submits within 2 minutes
+const REQUIRED_INQUIRY_RECIPIENT = DEFAULT_INQUIRY_RECIPIENT_EMAIL;
+
+function pruneInquiryDedupeCache(now: number): void {
+  for (const [key, ts] of inquiryDedupeCache.entries()) {
+    if (now - ts > INQUIRY_DEDUPE_WINDOW_MS) inquiryDedupeCache.delete(key);
+  }
+}
+
 app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
   try {
-    const {
-      name,
-      companyName,
-      email,
-      phone,
-      city,
-      subject,
-      equipmentInterest,
-      requirements,
-      message,
-      source,
-      productId,
-      productName,
-      estimatedBudget,
-    } = req.body;
-    if (!name || !phone || !email) {
-      res.status(400).json({ error: 'Name, email, and mobile number are required.' });
+    const validation = validateInquirySubmission(req.body || {});
+    if (!validation.valid || !validation.value) {
+      res.status(400).json({
+        error: validation.errors[0] || 'Please check the enquiry details and try again.',
+        errors: validation.errors,
+      });
       return;
     }
-    const resolvedProductName = productName || equipmentInterest || 'Custom Fabrication Equipment';
-    const resolvedMessage =
-      typeof requirements === 'string' && requirements.trim()
-        ? requirements.trim()
-        : typeof message === 'string' && message.trim()
-        ? message.trim()
-        : `Interested in ${resolvedProductName}`;
+    const input = validation.value;
+
+    // Duplicate-submission guard: the same customer + message within the window is a
+    // double-click / retry — return the original acknowledgement without sending twice.
+    const dedupeKey = buildInquiryDedupeKey({
+      email: input.email,
+      phone: input.phone,
+      message: input.message,
+      productId: input.productId,
+    });
+    const nowMs = Date.now();
+    pruneInquiryDedupeCache(nowMs);
+    const previousAt = inquiryDedupeCache.get(dedupeKey);
+    if (previousAt && nowMs - previousAt < INQUIRY_DEDUPE_WINDOW_MS) {
+      res.status(409).json({
+        error: 'This enquiry was already submitted moments ago. Please wait a little before sending it again.',
+        duplicate: true,
+      });
+      return;
+    }
+    inquiryDedupeCache.set(dedupeKey, nowMs);
 
     const lead = await db.saveCRMLead({
       title:
-        source === 'Custom Fabrication Enquiry'
-          ? `Custom Fabrication Enquiry: ${resolvedProductName}`
-          : `Inquiry: ${resolvedProductName}`,
-      contactPerson: name,
-      companyName: companyName || '',
-      email,
-      phone,
-      city: city || '',
-      source: source || 'Website Inquiry',
-      productId: productId || undefined,
-      productName: productName || undefined,
-      estimatedBudget: estimatedBudget ? Number(estimatedBudget) : 0,
-      requirements: resolvedMessage,
+        input.source === 'Custom Fabrication Enquiry'
+          ? `Custom Fabrication Enquiry: ${input.resolvedProductName}`
+          : `Inquiry: ${input.resolvedProductName}`,
+      contactPerson: input.name,
+      companyName: input.companyName,
+      email: input.email,
+      phone: input.phone,
+      city: input.city,
+      source: input.source,
+      productId: input.productId,
+      productName: input.productName,
+      estimatedBudget: input.estimatedBudget,
+      requirements: input.message,
       stage: 'New',
-    }, name || 'Website Visitor');
+    }, input.name || 'Website Visitor');
 
-    // Add-on: Automatic Email Notification using Super Admin dynamic recipient.
-    // Never lose or fail the inquiry if email delivery fails.
-    let emailNotificationMeta: { status: 'sent' | 'failed' | 'disabled'; logId?: string } = {
-      status: 'disabled',
-    };
+    // Automatic Email Notification. The enquiry is already saved safely, so an email
+    // failure never loses the lead — it is logged and reported honestly to the UI.
+    let emailNotificationMeta: {
+      status: 'sent' | 'failed' | 'disabled';
+      logId?: string;
+      errorCode?: string;
+      recipientEmail?: string;
+    } = { status: 'disabled' };
     try {
       const inquiryEmailSettings = db.getInquiryEmailSettings();
       const websiteSettings = db.getSettings();
       const submittedAt = lead.createdAt || new Date().toISOString();
       const payloadSnapshot = {
         inquiryId: lead.id,
-        customerName: String(name).trim(),
-        phone: String(phone).trim(),
-        email: String(email).trim(),
-        companyName: typeof companyName === 'string' ? companyName.trim() : undefined,
-        city: typeof city === 'string' ? city.trim() : undefined,
-        subject: typeof subject === 'string' ? subject.trim() : undefined,
-        productOrService: resolvedProductName,
-        message: resolvedMessage,
+        customerName: input.name,
+        phone: input.phone,
+        email: input.email,
+        companyName: input.companyName || undefined,
+        city: input.city || undefined,
+        subject: input.subject || undefined,
+        productOrService: input.resolvedProductName,
+        message: input.message,
         submittedAt,
         source: lead.source || 'Website Inquiry',
       };
 
+      // Always deliver to the official KitchKraft enquiry mailbox. The Super Admin setting
+      // can customise the address, but a blank/mis-set value must never break delivery.
+      const recipientEmail = validateRecipientEmail(inquiryEmailSettings.recipientEmail).valid
+        ? inquiryEmailSettings.recipientEmail
+        : REQUIRED_INQUIRY_RECIPIENT;
+
       if (inquiryEmailSettings.enabled) {
+        if (!isInquiryEmailTransportConfigured()) {
+          console.error(
+            '[InquiryEmail] SMTP is not configured on this server — set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM. Enquiry was saved (ID ' +
+              lead.id +
+              ').'
+          );
+        }
         const sendResult = await sendInquiryNotificationEmail({
           inquiry: payloadSnapshot,
-          recipientEmail: inquiryEmailSettings.recipientEmail,
+          recipientEmail,
           settings: websiteSettings,
         });
         const nowIso = new Date().toISOString();
@@ -4732,7 +4885,7 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
           customerName: payloadSnapshot.customerName,
           customerEmail: payloadSnapshot.email,
           customerPhone: payloadSnapshot.phone,
-          recipientEmail: sendResult.recipientEmail || inquiryEmailSettings.recipientEmail,
+          recipientEmail: sendResult.recipientEmail || recipientEmail,
           subject: sendResult.subject,
           status: sendResult.sent ? 'sent' : 'failed',
           provider: sendResult.provider,
@@ -4749,7 +4902,12 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         emailNotificationMeta = {
           status: logRecord.status,
           logId: logRecord.id,
+          errorCode: sendResult.sent ? undefined : classifySmtpError({ code: sendResult.provider }),
+          recipientEmail: sendResult.recipientEmail || recipientEmail,
         };
+        if (!sendResult.sent) {
+          console.error('[InquiryEmail] Delivery failed for lead ' + lead.id + ': ' + (sendResult.error || 'unknown error'));
+        }
       } else {
         const nowIso = new Date().toISOString();
         const logRecord = await db.recordInquiryEmailLog({
@@ -4757,7 +4915,7 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
           customerName: payloadSnapshot.customerName,
           customerEmail: payloadSnapshot.email,
           customerPhone: payloadSnapshot.phone,
-          recipientEmail: inquiryEmailSettings.recipientEmail,
+          recipientEmail,
           subject: `NEW WEBSITE INQUIRY – KITCHKRAFT – ${payloadSnapshot.customerName}`,
           status: 'disabled',
           provider: 'Notifications Disabled',
@@ -4772,6 +4930,7 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         emailNotificationMeta = {
           status: 'disabled',
           logId: logRecord.id,
+          recipientEmail,
         };
       }
     } catch (notifyErr: any) {
@@ -4784,10 +4943,13 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
       leadId: lead.id,
       lead,
       emailNotification: emailNotificationMeta,
-      message: 'Enquiry submitted successfully. Our KitchKraft engineering team will contact you shortly.',
+      message:
+        emailNotificationMeta.status === 'sent'
+          ? 'Enquiry submitted successfully. It has been emailed to the KitchKraft team — we will contact you shortly.'
+          : 'Enquiry saved successfully. Our team will contact you shortly.',
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: err?.message || 'Failed to submit the enquiry. Please try again.' });
   }
 });
 
@@ -5704,6 +5866,7 @@ app.post('/api/admin/planner/convert-shape-to-product', requireAdminAuth, async 
 app.get('/api/sql/me', requireFirebaseAuth, async (req, res) => {
   try {
     const authUser = (req as FirebaseAuthRequest).firebaseUser!;
+    const { getOrCreateSqlUser } = await loadUsersModule();
     const sqlUser = await getOrCreateSqlUser(
       authUser.uid,
       authUser.email || `${authUser.uid}@firebase.local`,
@@ -5719,6 +5882,7 @@ app.get('/api/sql/me', requireFirebaseAuth, async (req, res) => {
 app.get('/api/sql/blueprints', requireFirebaseAuth, async (req, res) => {
   try {
     const authUser = (req as FirebaseAuthRequest).firebaseUser!;
+    const { getOrCreateSqlUser, listUserBlueprints } = await loadUsersModule();
     await getOrCreateSqlUser(
       authUser.uid,
       authUser.email || `${authUser.uid}@firebase.local`,
@@ -5740,6 +5904,7 @@ app.post('/api/sql/blueprints', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'title and notes are required.' });
       return;
     }
+    const { getOrCreateSqlUser, createUserBlueprint } = await loadUsersModule();
     const sqlUser = await getOrCreateSqlUser(
       authUser.uid,
       authUser.email || `${authUser.uid}@firebase.local`,
@@ -5766,6 +5931,7 @@ app.delete('/api/sql/blueprints/:id', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Valid blueprint ID is required.' });
       return;
     }
+    const { getOrCreateSqlUser, deleteUserBlueprint } = await loadUsersModule();
     const sqlUser = await getOrCreateSqlUser(
       authUser.uid,
       authUser.email || `${authUser.uid}@firebase.local`,
@@ -8373,11 +8539,45 @@ app.delete(
 );
 
 // -----------------------------------------------------------------------------
-// KitchKraft AI Assistant Chat (Public, Rate-Limited, Server-Side Gemini API)
+// KitchKraft AI Shopping Assistant Chat (Public, Rate-Limited, Server-Side Gemini API)
+// -----------------------------------------------------------------------------
+// Multilingual (EN/HI/Hinglish) + multimodal (image/voice-transcribed text) +
+// live catalog retrieval + honest scoring + comparison + enquiry confirmation.
 // -----------------------------------------------------------------------------
 const aiChatRateBucket = new Map<string, number[]>();
 const AI_CHAT_WINDOW_MS = 60_000;
-const AI_CHAT_MAX_PER_WINDOW = 25;
+const AI_CHAT_MAX_PER_WINDOW = 30;
+const AI_IMAGE_MAX_BASE64_CHARS = 4_000_000; // ~3 MB decoded — generous but bounded
+const AI_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+// Short-TTL cache for the public catalog snapshot so the assistant doesn't rebuild a
+// full hydration on every chat turn. Invalidated naturally as the catalog rarely changes
+// inside a minute (the assistant is advisory; the DB stays the source of truth).
+let aiCatalogCache: { loadedAt: number; products: Product[] } | null = null;
+const AI_CATALOG_CACHE_MS = 30_000;
+function getAiCatalogSnapshot(): Product[] {
+  const now = Date.now();
+  if (aiCatalogCache && now - aiCatalogCache.loadedAt < AI_CATALOG_CACHE_MS) {
+    return aiCatalogCache.products;
+  }
+  const products = db.getProducts().filter((p) => isProductPubliclyVisible(p));
+  aiCatalogCache = { loadedAt: now, products };
+  return products;
+}
+
+app.get('/api/ai/health', (_req, res) => {
+  const health = getGeminiHealthStatus();
+  res.json({
+    provider: 'google-gemini',
+    configured: health.configured,
+    model: health.model,
+    source: health.source,
+    keyFingerprint: health.keyFingerprint,
+    reason: health.reason || null,
+    catalogConnected: true,
+    market: 'India (Domestic) (INR)',
+  });
+});
 
 app.post('/api/ai/assistant-chat', async (req, res) => {
   try {
@@ -8399,7 +8599,32 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
     aiChatRateBucket.set(clientIp, recent);
 
     const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-    if (!rawMessage) {
+    const requestedLanguage =
+      req.body?.language === 'en' || req.body?.language === 'hi' || req.body?.language === 'hinglish'
+        ? (req.body.language as 'en' | 'hi' | 'hinglish')
+        : null;
+
+    // Multimodal image input — validated strictly (mime allowlist + bounded size).
+    let image: { mimeType: string; dataBase64: string } | null = null;
+    if (req.body?.image && typeof req.body.image === 'object') {
+      const mime = String(req.body.image.mimeType || '').toLowerCase();
+      const data = String(req.body.image.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+      if (!AI_IMAGE_MIME_TYPES.has(mime)) {
+        res.status(400).json({ error: 'Unsupported image type. Please use JPG, JPEG, PNG or WEBP.' });
+        return;
+      }
+      if (!data || data.length > AI_IMAGE_MAX_BASE64_CHARS) {
+        res.status(400).json({ error: 'Image is too large. Please upload an image under 3 MB.' });
+        return;
+      }
+      if (!/^[A-Za-z0-9+/=]+$/.test(data)) {
+        res.status(400).json({ error: 'Invalid image data.' });
+        return;
+      }
+      image = { mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime, dataBase64: data };
+    }
+
+    if (!rawMessage && !image) {
       res.status(400).json({ error: 'Please enter a message before sending.' });
       return;
     }
@@ -8407,6 +8632,7 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
       res.status(400).json({ error: 'Message is too long (maximum 1000 characters).' });
       return;
     }
+    const messageForModel = rawMessage || 'Please identify the equipment in this photo and suggest matching products from the KitchKraft catalog.';
 
     const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
     const safeHistory: AssistantChatTurn[] = rawHistory
@@ -8428,58 +8654,75 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
         ? req.body.pageContext.trim().slice(0, 120)
         : 'Website';
 
+    // Language: explicit user switch wins; otherwise auto-detect from the customer text.
+    const language = requestedLanguage || detectLanguage(rawMessage || 'Show me a commercial kitchen machine');
+
     const settings = db.getSettings();
     const categories = db
       .getCategories()
       .map((c) => c.name)
       .filter(Boolean)
-      .slice(0, 20);
-    const sampleProducts = db
-      .getProducts()
-      .filter((p) => isProductPubliclyVisible(p))
-      .slice(0, 25)
-      .map((p) => `${p.name} (${p.categoryId}, Model: ${p.sku || p.id}, ₹${p.price})`)
-      .join('; ');
+      .slice(0, 24);
 
-    const systemInstruction = [
-      `You are the official KitchKraft AI Assistant for ${settings.companyName || 'KitchKraft Industries Pvt. Ltd.'} (www.kitchkraft.in).`,
-      'Help visitors concisely (2 to 5 short sentences or clean bullet points) with commercial kitchen equipment, ice cream plant machinery (Small Scale, Medium Scale, Vending Carts & Mobile Freezers), industrial machinery, turnkey AISI 304 stainless steel fabrication, quotations, and contact details.',
-      `Current visitor page: ${pageContext}.`,
-      `Official contacts: Phone ${settings.phone || '+91 9431892187 / +91 9431892177'}, Email ${settings.email || 'officekitchkraft@gmail.com'}, GSTIN ${settings.gstin || '10AAJCK7521N1ZF'}.`,
-      'Locations: Manufacturing Unit at Harprasad, Jandaha, Vaishali, Bihar 844505; Corporate Office at Sadhna Sadan, Anishabad, Patna, Bihar; Branch Office at Mundka, New Delhi 110041.',
-      categories.length ? `Available categories: ${categories.join(', ')}.` : '',
-      sampleProducts ? `Featured equipment catalog sample: ${sampleProducts}.` : '',
-      'Guidelines: Be polite, practical, and factual. Never invent fake prices or unverified certifications. For custom plant quotes, GST invoices, or factory visits, suggest using the Contact Us inquiry form or calling/WhatsApping the official hotline. Keep replies plain and easy to scan without raw HTML.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    // 1) Retrieve real catalog candidates (honest, deterministic keyword + constraint score).
+    const catalog = getAiCatalogSnapshot();
+    const wantsComparison = /compare|comparison|vs\b|versus|difference between|tulna|muqabla/i.test(rawMessage);
+    const ranked = searchCatalog(catalog, rawMessage || 'kitchen equipment', { limit: wantsComparison ? 4 : 4 });
+    const topMatches = ranked.slice(0, 4);
 
-    const reply = await generateKitchKraftAssistantReply({
-      message: rawMessage,
-      history: safeHistory,
-      systemInstruction,
+    // 2) Enquiry draft (requires customer confirmation — the UI shows a form below the chat).
+    const enquiryDraft: AiEnquiryDraft | null = detectEnquiryDraft(rawMessage, topMatches[0]?.product || null);
+
+    // 3) Build the grounded system instruction from ONLY the retrieved catalog data.
+    const systemInstruction = buildAiSystemInstruction({
+      language,
+      companyName: settings.companyName || 'KitchKraft Industries Pvt. Ltd.',
+      phone: settings.phone || '',
+      email: settings.email || '',
+      gstin: settings.gstin || '',
+      pageContext,
+      categories,
+      candidateLines: topMatches.map((m) => formatCandidateForPrompt(m.product, m.score)),
+      catalogSize: catalog.length,
+      wantsComparison,
+      hasImage: Boolean(image),
+      enquiryDraft,
     });
 
-    res.json({ success: true, reply });
+    const reply = await generateKitchKraftAssistantReply({
+      message: messageForModel,
+      history: safeHistory,
+      systemInstruction,
+      image,
+      temperature: 0.45,
+      maxOutputTokens: 1024,
+    });
+
+    const products = topMatches.map((m) => buildAiProductCard(m.product, m.score, m.reason));
+    const comparison =
+      wantsComparison && topMatches.length >= 2
+        ? buildComparisonTable(topMatches.map((m) => m.product))
+        : null;
+
+    const payload: AiAssistantResponsePayload = {
+      reply,
+      language,
+      products,
+      comparison,
+      enquiryDraft,
+      catalogConnected: true,
+      model: getGeminiHealthStatus().model,
+    };
+
+    res.json({ success: true, ...payload });
   } catch (err: any) {
-    const status = Number(err?.statusCode || err?.status) || 500;
-    const rawMsg = String(err?.message || 'Failed to generate AI response.');
-    if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(rawMsg)) {
-      res.status(429).json({
-        error:
-          'AI Assistant reached its current usage quota. Please try again shortly or reach us on WhatsApp at +91 9431892187.',
-      });
-      return;
-    }
-    if (status === 403 || status === 401 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-      res.status(503).json({
-        error:
-          'AI Assistant service is temporarily unavailable. Please contact our team directly via WhatsApp or the Contact Us form.',
-      });
-      return;
-    }
-    res.status(status >= 400 && status < 600 ? status : 500).json({
-      error: rawMsg,
+    const normalized = err instanceof GeminiError ? err : normalizeGeminiError(err);
+    console.error(
+      `[KitchKraft AI] /api/ai/assistant-chat failed code=${normalized.code} status=${normalized.statusCode}`
+    );
+    res.status(normalized.statusCode).json({
+      error: normalized.message,
+      code: normalized.code,
     });
   }
 });

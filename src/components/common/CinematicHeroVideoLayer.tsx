@@ -346,6 +346,7 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
           }}
           loading="eager"
           decoding="async"
+          fetchPriority={pageKey === 'home' ? 'high' : 'auto'}
           className="absolute inset-0 h-full w-full"
           style={{
             objectFit: display.objectFit || 'cover',

@@ -31,6 +31,9 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+// Render the application shell immediately. FirebaseAuthProvider initialises auth
+// asynchronously and NEVER gates first paint — previously public pages waited on the
+// auth listener + Firestore round-trips before anything became visible.
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <FirebaseAuthProvider>
@@ -38,4 +41,13 @@ createRoot(document.getElementById('root')!).render(
     </FirebaseAuthProvider>
   </ErrorBoundary>
 );
+
+// Remove the lightweight static boot splash as soon as React has painted the app.
+requestAnimationFrame(() => {
+  try {
+    document.getElementById('kk-boot-splash')?.remove();
+  } catch {
+    // ignore
+  }
+});
 

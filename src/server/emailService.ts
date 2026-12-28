@@ -196,11 +196,60 @@ export function buildOrderStatusEmailPayload(params: {
   return { subject: copy.subject, bodyText, bodyHtml };
 }
 
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  allowNoAuth: boolean;
+  /** True when host+user+pass are present (or host with SMTP_ALLOW_NO_AUTH=true). */
+  configured: boolean;
+  /** Human-readable list of missing env var names (never values). */
+  missing: string[];
+}
+
+function envValue(key: string): string {
+  return String(process.env[key] || '').trim();
+}
+
+/**
+ * Resolves the SMTP configuration strictly from server-side environment variables.
+ * Credentials are never read from the database, the client, or responses.
+ */
+export function resolveSmtpConfig(): SmtpConfig {
+  const host = envValue('SMTP_HOST');
+  const port = Number(envValue('SMTP_PORT') || 587) || 587;
+  const user = envValue('SMTP_USER');
+  const pass = envValue('SMTP_PASS');
+  const secureEnv = envValue('SMTP_SECURE').toLowerCase();
+  const secure = secureEnv === 'true' ? true : secureEnv === 'false' ? false : port === 465;
+  const allowNoAuth = envValue('SMTP_ALLOW_NO_AUTH').toLowerCase() === 'true';
+  const from =
+    envValue('SMTP_FROM') ||
+    (user ? `KitchKraft Industries <${user}>` : 'KitchKraft Industries <kitchkraftindustries@gmail.com>');
+
+  const missing: string[] = [];
+  if (!host) missing.push('SMTP_HOST');
+  if (!allowNoAuth && !user) missing.push('SMTP_USER');
+  if (!allowNoAuth && !pass) missing.push('SMTP_PASS');
+
+  return {
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    allowNoAuth,
+    configured: Boolean(host) && (allowNoAuth || Boolean(user && pass)),
+    missing,
+  };
+}
+
 export function isSmtpConfigured(): boolean {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  return Boolean(host && user && pass);
+  return resolveSmtpConfig().configured;
 }
 
 export async function sendOrderStatusEmail(params: {
@@ -287,73 +336,136 @@ export async function sendOrderStatusEmail(params: {
   }
 }
 
-function allowUnauthenticatedSmtp(): boolean {
-  return (process.env.SMTP_ALLOW_NO_AUTH || '').trim().toLowerCase() === 'true';
-}
-
 export function isInquiryEmailTransportConfigured(): boolean {
-  const host = (process.env.SMTP_HOST || '').trim();
-  if (!host) return false;
-  if (allowUnauthenticatedSmtp()) return true;
-  return isSmtpConfigured();
+  return resolveSmtpConfig().configured;
 }
 
 function resolveSmtpFromAddress(settings?: WebsiteSettings): string {
-  const envFrom = (process.env.SMTP_FROM || '').trim();
-  if (envFrom) return envFrom;
-  const smtpUser = (process.env.SMTP_USER || '').trim();
-  const companyEmail = (settings?.email || smtpUser || 'officekitchkraft@gmail.com').trim();
+  const config = resolveSmtpConfig();
+  if (config.from) return config.from;
+  const companyEmail = (settings?.email || config.user || 'kitchkraftindustries@gmail.com').trim();
   return `KitchKraft Industries <${companyEmail}>`;
 }
 
 export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConnectionStatus {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT || 587) || 587;
-  const configured = isInquiryEmailTransportConfigured();
+  const config = resolveSmtpConfig();
   const fromAddress = resolveSmtpFromAddress(settings);
 
-  if (configured) {
+  if (config.configured) {
     return {
       configured: true,
       provider: 'SMTP',
-      host,
-      port,
+      host: config.host,
+      port: config.port,
       fromAddress,
       statusLabel: 'Connected (SMTP Configured)',
-      detail: `Server-side SMTP relay ready via ${host}:${port}. Emails are dispatched directly from the backend.`,
+      detail: `Server-side SMTP relay ready via ${config.host}:${config.port}. Emails are dispatched directly from the backend.`,
     };
   }
 
   return {
     configured: false,
     provider: 'SMTP (Not Configured)',
-    host: host || undefined,
-    port,
+    host: config.host || undefined,
+    port: config.port,
     fromAddress,
     statusLabel: 'SMTP Credentials Pending',
-    detail:
-      'Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in server environment variables to enable live email delivery. Inquiries will still be saved to the database and failed email attempts can be retried once SMTP is configured.',
+    detail: `Set ${config.missing.join(', ') || 'SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM'} in the server environment to enable live email delivery. Inquiries are still saved to the database and can be retried once SMTP is configured.`,
   };
 }
 
 function createRealSmtpTransporter() {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT || 587) || 587;
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  const secureEnv = (process.env.SMTP_SECURE || '').trim().toLowerCase();
-  const secure =
-    secureEnv === 'true' ? true : secureEnv === 'false' ? false : port === 465;
+  const config = resolveSmtpConfig();
 
   return nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    ...(user && pass ? { auth: { user, pass } } : {}),
-    connectionTimeout: 8000,
-    greetingTimeout: 8000,
-    socketTimeout: 10000,
+    host: config.host,
+    port: config.port,
+    secure: config.secure,
+    ...(config.user && config.pass ? { auth: { user: config.user, pass: config.pass } } : {}),
+    // Fail fast on a dead host/port instead of holding the enquiry request open indefinitely.
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    pool: false,
   });
+}
+
+/**
+ * Maps raw SMTP transport errors to short, actionable codes without leaking credentials.
+ */
+export function classifySmtpError(err: any): string {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || err?.response || '');
+  if (code === 'EAUTH' || /535|534|Invalid login|Username and Password not accepted|authentication failed/i.test(msg)) {
+    return 'smtp_auth_failed';
+  }
+  if (code === 'ECONNREFUSED') return 'smtp_connection_refused';
+  if (code === 'ETIMEDOUT' || code === 'ETIMEOUT' || /timeout|timed out/i.test(msg)) return 'smtp_timeout';
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'smtp_host_not_found';
+  if (/self.signed|certificate|TLS|SSL/i.test(msg)) return 'smtp_tls_error';
+  if (code === 'EENVELOPE' || /550|553|recipient.*rejected|mailbox unavailable/i.test(msg)) {
+    return 'smtp_recipient_rejected';
+  }
+  return 'smtp_send_failed';
+}
+
+const SMTP_TRANSIENT_CODES = new Set([
+  'ECONNECTION',
+  'ETIMEDOUT',
+  'ETIMEOUT',
+  'ESOCKET',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+]);
+
+function isTransientSmtpError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  if (SMTP_TRANSIENT_CODES.has(code)) return true;
+  return /timeout|timed out|temporarily|try again|421|450|451|452/i.test(String(err?.message || ''));
+}
+
+/**
+ * Sends one email through the configured SMTP relay, retrying transient network failures
+ * once (Gmail/relays occasionally reset a cold connection). Auth/config errors are never retried.
+ */
+export async function sendSmtpMail(message: {
+  from: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ sent: true; messageId?: string; accepted?: unknown } | { sent: false; errorCode: string; error: string }> {
+  const config = resolveSmtpConfig();
+  if (!config.configured) {
+    return {
+      sent: false,
+      errorCode: 'smtp_not_configured',
+      error: `Backend SMTP is not configured (missing: ${config.missing.join(', ') || 'unknown'}). Start the server with SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS and SMTP_FROM set.`,
+    };
+  }
+
+  let lastError: any = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const info = await createRealSmtpTransporter().sendMail(message);
+      return { sent: true, messageId: info.messageId, accepted: info.accepted };
+    } catch (err: any) {
+      lastError = err;
+      if (attempt < 2 && isTransientSmtpError(err)) {
+        await new Promise((res) => setTimeout(res, 400));
+        continue;
+      }
+      break;
+    }
+  }
+
+  const errorCode = classifySmtpError(lastError);
+  const raw = String(lastError?.message || 'SMTP provider rejected or failed to deliver the email.');
+  // Never include the SMTP password in error strings.
+  const safe = config.pass ? raw.split(config.pass).join('[redacted]') : raw;
+  return { sent: false, errorCode, error: safe };
 }
 
 export async function sendCustomerPasswordResetEmail(params: {
@@ -386,21 +498,15 @@ export async function sendCustomerPasswordResetEmail(params: {
     'KitchKraft Industries',
   ].join('\n');
 
-  try {
-    const info = await createRealSmtpTransporter().sendMail({
-      from: resolveSmtpFromAddress(params.settings),
-      to: emailCheck.normalized,
-      subject,
-      text: bodyText,
-      html: `<p>Hello ${name},</p><p>Your password reset code is <strong>${code}</strong>.</p><p>This code expires in 15 minutes and can only be used once.</p><p>If you did not request this change, you can ignore this email.</p><p>KitchKraft Industries</p>`,
-    });
-    return { sent: true, messageId: info.messageId };
-  } catch (error) {
-    return {
-      sent: false,
-      error: error instanceof Error ? error.message : 'SMTP delivery failed.',
-    };
-  }
+  const result = await sendSmtpMail({
+    from: resolveSmtpFromAddress(params.settings),
+    to: emailCheck.normalized,
+    subject,
+    text: bodyText,
+    html: `<p>Hello ${name},</p><p>Your password reset code is <strong>${code}</strong>.</p><p>This code expires in 15 minutes and can only be used once.</p><p>If you did not request this change, you can ignore this email.</p><p>KitchKraft Industries</p>`,
+  });
+  if (result.sent) return { sent: true, messageId: result.messageId };
+  return { sent: false, error: result.error };
 }
 
 export interface EmailSendResult {
@@ -447,33 +553,32 @@ export async function sendInquiryNotificationEmail(params: {
     };
   }
 
-  try {
-    const transporter = createRealSmtpTransporter();
-    const info = await transporter.sendMail({
-      from: resolveSmtpFromAddress(settings),
-      to: emailCheck.normalized,
-      replyTo: payload.replyTo,
-      subject: payload.subject,
-      text: payload.bodyText,
-      html: payload.bodyHtml,
-    });
+  const result = await sendSmtpMail({
+    from: resolveSmtpFromAddress(settings),
+    to: emailCheck.normalized,
+    replyTo: payload.replyTo,
+    subject: payload.subject,
+    text: payload.bodyText,
+    html: payload.bodyHtml,
+  });
 
+  if (result.sent) {
     return {
       sent: true,
       provider: 'SMTP',
       subject: payload.subject,
       recipientEmail: emailCheck.normalized,
-      messageId: info.messageId,
-    };
-  } catch (err: any) {
-    return {
-      sent: false,
-      provider: 'SMTP',
-      subject: payload.subject,
-      recipientEmail: emailCheck.normalized,
-      error: err?.message || 'SMTP provider rejected or failed to deliver the inquiry email.',
+      messageId: result.messageId,
     };
   }
+
+  return {
+    sent: false,
+    provider: result.errorCode === 'smtp_not_configured' ? 'SMTP (Not Configured)' : 'SMTP',
+    subject: payload.subject,
+    recipientEmail: emailCheck.normalized,
+    error: result.error,
+  };
 }
 
 export async function sendTestInquiryNotificationEmail(params: {
@@ -509,31 +614,30 @@ export async function sendTestInquiryNotificationEmail(params: {
     };
   }
 
-  try {
-    const transporter = createRealSmtpTransporter();
-    const info = await transporter.sendMail({
-      from: resolveSmtpFromAddress(params.settings),
-      to: emailCheck.normalized,
-      subject: payload.subject,
-      text: payload.bodyText,
-      html: payload.bodyHtml,
-    });
+  const result = await sendSmtpMail({
+    from: resolveSmtpFromAddress(params.settings),
+    to: emailCheck.normalized,
+    subject: payload.subject,
+    text: payload.bodyText,
+    html: payload.bodyHtml,
+  });
 
+  if (result.sent) {
     return {
       sent: true,
       provider: 'SMTP',
       subject: payload.subject,
       recipientEmail: emailCheck.normalized,
-      messageId: info.messageId,
-    };
-  } catch (err: any) {
-    return {
-      sent: false,
-      provider: 'SMTP',
-      subject: payload.subject,
-      recipientEmail: emailCheck.normalized,
-      error: err?.message || 'SMTP provider failed to deliver the test email.',
+      messageId: result.messageId,
     };
   }
+
+  return {
+    sent: false,
+    provider: result.errorCode === 'smtp_not_configured' ? 'SMTP (Not Configured)' : 'SMTP',
+    subject: payload.subject,
+    recipientEmail: emailCheck.normalized,
+    error: result.error,
+  };
 }
 

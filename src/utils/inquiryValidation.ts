@@ -1,0 +1,181 @@
+import { validateRecipientEmail } from './inquiryEmail.ts';
+
+/* ============================================================================
+ * KitchKraft Enquiry — input validation, normalisation + duplicate-detection key.
+ * Pure, dependency-free helpers shared by the API route and unit tests.
+ * ========================================================================== */
+
+export interface InquirySubmissionInput {
+  name?: unknown;
+  companyName?: unknown;
+  email?: unknown;
+  phone?: unknown;
+  city?: unknown;
+  subject?: unknown;
+  equipmentInterest?: unknown;
+  requirements?: unknown;
+  message?: unknown;
+  source?: unknown;
+  productId?: unknown;
+  productName?: unknown;
+  estimatedBudget?: unknown;
+}
+
+export interface NormalizedInquirySubmission {
+  name: string;
+  companyName: string;
+  email: string;
+  phone: string;
+  city: string;
+  subject: string;
+  equipmentInterest: string;
+  resolvedProductName: string;
+  message: string;
+  source: CRMLeadSource;
+  productId?: string;
+  productName?: string;
+  estimatedBudget: number;
+}
+
+/** The only sources accepted by the CRM lead store — anything else falls back to Website Inquiry. */
+export const ALLOWED_INQUIRY_SOURCES = [
+  'Website Inquiry',
+  'Custom Fabrication Enquiry',
+  '3D Showroom Enquiry',
+  '3D Setup Planner Quotation',
+  'Direct Call',
+  'WhatsApp',
+  'Trade Exhibition',
+  'Architect/Consultant Referral',
+] as const;
+
+export type CRMLeadSource = (typeof ALLOWED_INQUIRY_SOURCES)[number];
+
+/** Existing frontend labels that map onto the CRM source enum. */
+const SOURCE_ALIASES: Record<string, CRMLeadSource> = {
+  'Website Inquiry': 'Website Inquiry',
+  'Product Enquiry': 'Website Inquiry',
+  'Custom Fabrication Enquiry': 'Custom Fabrication Enquiry',
+  '3D Showroom Enquiry': '3D Showroom Enquiry',
+  'Industrial Machinery Enquiry': 'Website Inquiry',
+};
+
+export function normalizeInquirySource(raw: unknown): CRMLeadSource {
+  const key = String(raw ?? '').trim();
+  if (ALLOWED_INQUIRY_SOURCES.includes(key as CRMLeadSource)) return key as CRMLeadSource;
+  return SOURCE_ALIASES[key] || 'Website Inquiry';
+}
+
+export interface InquiryValidationResult {
+  valid: boolean;
+  errors: string[];
+  value?: NormalizedInquirySubmission;
+}
+
+const MAX_NAME = 120;
+const MAX_COMPANY = 160;
+const MAX_CITY = 120;
+const MAX_SUBJECT = 160;
+const MAX_MESSAGE = 4000;
+const MAX_PRODUCT_NAME = 200;
+
+function clean(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\0/g, '').trim();
+}
+
+/** Accepts Indian 10-digit numbers, +91 prefixed, or any 8-15 digit international number. */
+export function normalizePhoneNumber(raw: unknown): { valid: boolean; normalized: string; error?: string } {
+  const input = clean(raw);
+  if (!input) return { valid: false, normalized: '', error: 'Mobile number is required.' };
+  if (/[a-zA-Z]/.test(input)) return { valid: false, normalized: '', error: 'Mobile number should contain digits only.' };
+  const digits = input.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    return { valid: false, normalized: '', error: 'Please enter a valid mobile number (8 to 15 digits).' };
+  }
+  // Indian numbers: normalise 0XXXXXXXXXX and 91XXXXXXXXXX to a 10-digit local form for display;
+  // keep an international prefix when the number is clearly non-Indian.
+  let normalized = digits;
+  if (digits.length === 12 && digits.startsWith('91')) normalized = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) normalized = digits.slice(1);
+  return { valid: true, normalized };
+}
+
+export function validateInquirySubmission(input: InquirySubmissionInput): InquiryValidationResult {
+  const errors: string[] = [];
+
+  const name = clean(input.name);
+  if (!name) errors.push('Your full name is required.');
+  else if (name.length < 2) errors.push('Please enter your full name (minimum 2 characters).');
+  else if (name.length > MAX_NAME) errors.push(`Name is too long (maximum ${MAX_NAME} characters).`);
+
+  const emailCheck = validateRecipientEmail(clean(input.email));
+  if (!clean(input.email)) errors.push('Email address is required.');
+  else if (!emailCheck.valid) errors.push(emailCheck.error || 'Please enter a valid email address.');
+
+  const phoneCheck = normalizePhoneNumber(input.phone);
+  if (!phoneCheck.valid) errors.push(phoneCheck.error || 'Please enter a valid mobile number.');
+
+  const requirementsRaw = clean(input.requirements) || clean(input.message);
+  const resolvedProductName = clean(input.productName) || clean(input.equipmentInterest) || 'Custom Fabrication Equipment';
+  const message = requirementsRaw || `Interested in ${resolvedProductName}`;
+  if (message.length > MAX_MESSAGE) {
+    errors.push(`Message is too long (maximum ${MAX_MESSAGE} characters).`);
+  }
+
+  const estimatedBudgetRaw = input.estimatedBudget;
+  let estimatedBudget = 0;
+  if (estimatedBudgetRaw !== undefined && estimatedBudgetRaw !== null && String(estimatedBudgetRaw).trim() !== '') {
+    const parsed = Number(estimatedBudgetRaw);
+    estimatedBudget = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    errors: [],
+    value: {
+      name: name.slice(0, MAX_NAME),
+      companyName: clean(input.companyName).slice(0, MAX_COMPANY),
+      email: emailCheck.normalized,
+      phone: phoneCheck.normalized,
+      city: clean(input.city).slice(0, MAX_CITY),
+      subject: clean(input.subject).slice(0, MAX_SUBJECT),
+      equipmentInterest: clean(input.equipmentInterest).slice(0, MAX_PRODUCT_NAME),
+      resolvedProductName: resolvedProductName.slice(0, MAX_PRODUCT_NAME),
+      message: message.slice(0, MAX_MESSAGE),
+      source: normalizeInquirySource(input.source),
+      productId: clean(input.productId) || undefined,
+      productName: clean(input.productName) || undefined,
+      estimatedBudget,
+    },
+  };
+}
+
+/**
+ * Deterministic duplicate-detection key for an enquiry.
+ * Two submissions with the same email + phone + (normalised) message within the
+ * dedupe window are treated as the same enquiry (double-click / retry / refresh).
+ * Phone numbers are normalised through normalizePhoneNumber so "+91 98765 43210"
+ * and "09876543210" produce the same key.
+ */
+export function buildInquiryDedupeKey(input: {
+  email?: string;
+  phone?: string;
+  message?: string;
+  productId?: string;
+}): string {
+  const email = String(input.email || '').trim().toLowerCase();
+  const phoneCheck = normalizePhoneNumber(input.phone);
+  const phone = phoneCheck.valid
+    ? phoneCheck.normalized
+    : String(input.phone || '').replace(/\D/g, '');
+  const message = String(input.message || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${email}|${phone}|${String(input.productId || '').trim()}|${message}`;
+}

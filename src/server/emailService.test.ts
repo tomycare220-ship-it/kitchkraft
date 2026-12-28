@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import {
+  classifySmtpError,
   getEmailConnectionStatus,
+  resolveSmtpConfig,
   sendCustomerPasswordResetEmail,
   sendInquiryNotificationEmail,
   sendTestInquiryNotificationEmail,
@@ -117,6 +119,72 @@ test('emailService never fakes delivery when SMTP credentials are not configured
     if (prevPass !== undefined) process.env.SMTP_PASS = prevPass;
     if (prevAllow !== undefined) process.env.SMTP_ALLOW_NO_AUTH = prevAllow;
   }
+});
+
+test('resolveSmtpConfig reports exactly which SMTP env vars are missing', () => {
+  const prevHost = process.env.SMTP_HOST;
+  const prevUser = process.env.SMTP_USER;
+  const prevPass = process.env.SMTP_PASS;
+  const prevAllow = process.env.SMTP_ALLOW_NO_AUTH;
+  delete process.env.SMTP_HOST;
+  delete process.env.SMTP_USER;
+  delete process.env.SMTP_PASS;
+  delete process.env.SMTP_ALLOW_NO_AUTH;
+  try {
+    const config = resolveSmtpConfig();
+    assert.equal(config.configured, false);
+    assert.ok(config.missing.includes('SMTP_HOST'));
+    assert.ok(config.missing.includes('SMTP_USER'));
+    assert.ok(config.missing.includes('SMTP_PASS'));
+
+    process.env.SMTP_HOST = 'smtp.gmail.com';
+    process.env.SMTP_USER = 'kitchkraftindustries@gmail.com';
+    process.env.SMTP_PASS = 'app-password';
+    const ready = resolveSmtpConfig();
+    assert.equal(ready.configured, true);
+    assert.deepEqual(ready.missing, []);
+    assert.equal(ready.port, 587);
+    assert.equal(ready.secure, false);
+  } finally {
+    if (prevHost !== undefined) process.env.SMTP_HOST = prevHost; else delete process.env.SMTP_HOST;
+    if (prevUser !== undefined) process.env.SMTP_USER = prevUser; else delete process.env.SMTP_USER;
+    if (prevPass !== undefined) process.env.SMTP_PASS = prevPass; else delete process.env.SMTP_PASS;
+    if (prevAllow !== undefined) process.env.SMTP_ALLOW_NO_AUTH = prevAllow; else delete process.env.SMTP_ALLOW_NO_AUTH;
+  }
+});
+
+test('resolveSmtpConfig uses implicit TLS on port 465 unless SMTP_SECURE overrides it', () => {
+  const prevPort = process.env.SMTP_PORT;
+  const prevSecure = process.env.SMTP_SECURE;
+  const prevHost = process.env.SMTP_HOST;
+  try {
+    process.env.SMTP_HOST = 'smtp.gmail.com';
+    process.env.SMTP_PORT = '465';
+    delete process.env.SMTP_SECURE;
+    assert.equal(resolveSmtpConfig().secure, true);
+
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_SECURE = 'true';
+    assert.equal(resolveSmtpConfig().secure, true);
+  } finally {
+    if (prevPort !== undefined) process.env.SMTP_PORT = prevPort; else delete process.env.SMTP_PORT;
+    if (prevSecure !== undefined) process.env.SMTP_SECURE = prevSecure; else delete process.env.SMTP_SECURE;
+    if (prevHost !== undefined) process.env.SMTP_HOST = prevHost; else delete process.env.SMTP_HOST;
+  }
+});
+
+test('classifySmtpError maps transport errors to short actionable codes', () => {
+  assert.equal(classifySmtpError({ code: 'EAUTH', message: 'Invalid login' }), 'smtp_auth_failed');
+  assert.equal(
+    classifySmtpError({ message: '535 Username and Password not accepted' }),
+    'smtp_auth_failed'
+  );
+  assert.equal(classifySmtpError({ code: 'ECONNREFUSED' }), 'smtp_connection_refused');
+  assert.equal(classifySmtpError({ code: 'ETIMEDOUT' }), 'smtp_timeout');
+  assert.equal(classifySmtpError({ code: 'ENOTFOUND' }), 'smtp_host_not_found');
+  assert.equal(classifySmtpError({ message: 'self-signed certificate' }), 'smtp_tls_error');
+  assert.equal(classifySmtpError({ code: 'EENVELOPE' }), 'smtp_recipient_rejected');
+  assert.equal(classifySmtpError({ message: 'mystery' }), 'smtp_send_failed');
 });
 
 test('emailService delivers real SMTP email over TCP to dynamic recipient and test endpoint', async () => {

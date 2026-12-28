@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, CheckCircle2, Phone, Mail, AlertCircle } from 'lucide-react';
 import { Product, WebsiteSettings } from '../../types';
 import { Logo } from '../brand/Logo';
 import { api } from '../../utils/api';
 import { formatMachinePrice } from '../../utils/customFabrication';
 import { toMailtoHref, toTelHref } from '../../utils/companyProfile';
+import { validateInquirySubmission } from '../../utils/inquiryValidation';
 
 interface CustomFabricationEnquiryModalProps {
   product: Product | null;
@@ -36,11 +37,17 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedRef, setSubmittedRef] = useState('');
+  const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // In-flight guard: prevents double-submit from rapid clicks / Enter key
+  const submitInFlightRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
       setErrorMsg('');
+      setFieldErrors({});
       setSubmittedRef('');
+      setEmailDeliveryStatus(null);
       if (defaultContact) {
         setName((prev) => prev || defaultContact.name || '');
         setCompanyName((prev) => prev || defaultContact.companyName || '');
@@ -54,13 +61,34 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current || isSubmitting) return;
     setErrorMsg('');
+    setFieldErrors({});
 
-    if (!name.trim() || !phone.trim() || !email.trim()) {
-      setErrorMsg('Please enter your name, mobile number, and email address.');
+    const validation = validateInquirySubmission({
+      name,
+      email,
+      phone,
+      city,
+      companyName,
+      productName: product.name,
+      productId: product.id,
+      message: requirements || `Interested in ${product.name}`,
+      requirements: requirements || `Interested in ${product.name}`,
+    });
+    if (!validation.valid) {
+      const nextFieldErrors: Record<string, string> = {};
+      for (const err of validation.errors) {
+        if (/name/i.test(err)) nextFieldErrors.name = err;
+        else if (/email/i.test(err)) nextFieldErrors.email = err;
+        else if (/mobile|phone/i.test(err)) nextFieldErrors.phone = err;
+      }
+      setFieldErrors(nextFieldErrors);
+      setErrorMsg(validation.errors[0] || 'Please check the highlighted fields and try again.');
       return;
     }
 
+    submitInFlightRef.current = true;
     setIsSubmitting(true);
     try {
       const combinedRequirements = [
@@ -84,10 +112,16 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
         requirements: combinedRequirements,
       });
 
+      setEmailDeliveryStatus(res.emailNotification?.status || 'failed');
       setSubmittedRef(res.leadId || 'ENQ-CONFIRMED');
     } catch (err: any) {
-      setErrorMsg(err.message || 'Could not submit your enquiry. Please try again.');
+      setErrorMsg(
+        err?.duplicate
+          ? err.message || 'This enquiry was already submitted moments ago.'
+          : err.message || 'Could not submit your enquiry. Please try again.'
+      );
     } finally {
+      submitInFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -148,6 +182,9 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
               <h3 className="text-base font-black text-slate-900">Enquiry Submitted Successfully</h3>
               <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
                 Thank you, <strong>{name}</strong>. Your enquiry for <strong>{product.name}</strong> has been logged with our engineering team (Ref: <span className="font-mono font-bold text-slate-800">{submittedRef}</span>).
+                {emailDeliveryStatus === 'sent'
+                  ? ' A confirmation has also been emailed to kitchkraftindustries@gmail.com.'
+                  : ' Our sales team will review it and contact you shortly.'}
               </p>
               <button
                 type="button"
@@ -175,11 +212,19 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
                     id="cf-enq-name"
                     type="text"
                     required
+                    maxLength={120}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.name)}
                     placeholder="Your full name"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.name ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.name && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.name}</p>}
                 </div>
                 <div>
                   <label htmlFor="cf-enq-company" className="block font-semibold text-slate-700 mb-1">
@@ -202,11 +247,19 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
                     id="cf-enq-phone"
                     type="tel"
                     required
+                    maxLength={20}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (fieldErrors.phone) setFieldErrors((prev) => ({ ...prev, phone: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.phone)}
                     placeholder="+91 94318 XXXXX"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.phone ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.phone && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.phone}</p>}
                 </div>
                 <div>
                   <label htmlFor="cf-enq-email" className="block font-semibold text-slate-700 mb-1">
@@ -216,11 +269,19 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
                     id="cf-enq-email"
                     type="email"
                     required
+                    maxLength={254}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: '' }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.email)}
                     placeholder="name@company.com"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-600 ${
+                      fieldErrors.email ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.email && <p className="mt-1 text-[11px] text-rose-600">{fieldErrors.email}</p>}
                 </div>
                 <div>
                   <label htmlFor="cf-enq-city" className="block font-semibold text-slate-700 mb-1">
@@ -268,7 +329,8 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full py-2.5 bg-[#1e3a8a] hover:bg-blue-800 disabled:opacity-60 text-white font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                data-testid="product-enquiry-submit-btn"
+                className="w-full py-2.5 bg-[#1e3a8a] hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
                 <span>{isSubmitting ? 'Sending Enquiry...' : 'Submit Product Enquiry'}</span>

@@ -214,8 +214,17 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [getIdToken]);
 
   // Completes Google sign-in after a full-page redirect (fallback when popups are blocked).
-  // Exchanges the Firebase ID token for our server session and notifies the app.
+  // Only run this on the redirect return: in the common case there is no redirect result, and
+  // calling getRedirectResult on every page load would make an unnecessary network round-trip
+  // that competes with first paint.
   useEffect(() => {
+    let pending = false;
+    try {
+      pending = sessionStorage.getItem('kk_google_redirect_pending') === '1';
+    } catch {
+      pending = false;
+    }
+    if (!pending) return;
     let cancelled = false;
     (async () => {
       try {
@@ -263,25 +272,31 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
+    // Auth is initialised asynchronously and NEVER blocks rendering of public pages:
+    // the app renders immediately with `authReady = false` and updates when Firebase responds.
+    const unsub = onAuthStateChanged(firebaseAuth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
 
       if (user) {
-        try {
-          await ensureUserDocuments(user, true);
-        } catch {
-          // Handled via structured logger
-        }
-        try {
-          const token = await user.getIdToken();
-          await fetch('/api/sql/me', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          await refreshSqlBlueprints();
-        } catch {
-          // Non-fatal during initial sync
-        }
+        // Background sync — don't await inside the auth listener so the UI never stalls on
+        // Firestore / SQL round-trips (they run only when a user is actually signed in).
+        void (async () => {
+          try {
+            await ensureUserDocuments(user, true);
+          } catch {
+            // Handled via structured logger
+          }
+          try {
+            const token = await user.getIdToken();
+            await fetch('/api/sql/me', {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            await refreshSqlBlueprints();
+          } catch {
+            // Non-fatal during initial sync
+          }
+        })();
       } else {
         setStudioNotes([]);
         setSqlBlueprints([]);
@@ -290,12 +305,19 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => unsub();
   }, [refreshSqlBlueprints]);
 
-  // Retry background user profile sync automatically if connectivity returns
+  // Retry background user profile sync automatically if connectivity returns (only after
+  // the initial auth listener already ran — avoids duplicate initial Firestore writes).
   useEffect(() => {
     if (!authReady || !firebaseUser || !isBrowserOnline) return;
-    ensureUserDocuments(firebaseUser, true).catch(() => {
-      // Handled via structured logger
-    });
+    // Only retry when connectivity actually *returns* after being offline — never a
+    // duplicate sync on ordinary page loads.
+    const handleOnline = () => {
+      ensureUserDocuments(firebaseUser, true).catch(() => {
+        // Handled via structured logger
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, [authReady, firebaseUser, isBrowserOnline]);
 
   // Real-time Firestore listener for owner-scoped studioNotes (guarded by authReady, uid & online state)

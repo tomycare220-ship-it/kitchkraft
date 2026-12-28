@@ -97,6 +97,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           alt={product.name}
           className={`w-full h-full ${resolveMediaFitObjectClass(product.mediaFitMode || 'contain')} object-center`}
           loading="lazy"
+          decoding="async"
+          width={400}
+          height={400}
           onError={(event) => {
             const image = event.currentTarget;
             if (image.dataset.fallbackApplied) {

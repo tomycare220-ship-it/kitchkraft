@@ -37,6 +37,8 @@ import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProf
 interface HomeViewProps {
   categories: Category[];
   products: Product[];
+  /** False until the live server catalog has loaded — lets below-the-fold sections shimmer */
+  catalogLoaded?: boolean;
   settings: WebsiteSettings;
   websiteCms?: WebsiteCmsSectionContent | null;
   pageContent?: WebsitePageContent | null;
@@ -132,6 +134,7 @@ const BROCHURE_GALLERY_PHOTOS = BROCHURE_GALLERY_CATEGORIES.flatMap((category) =
 export const HomeView: React.FC<HomeViewProps> = ({
   categories,
   products,
+  catalogLoaded = true,
   settings,
   websiteCms,
   pageContent,
@@ -175,30 +178,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const factorySlides = [
     {
       src: '/images/rekk/indian-train-dining-experience.png',
+      webp960: '/images/rekk/indian-train-dining-experience-960.webp',
+      webp1600: '/images/rekk/indian-train-dining-experience-1600.webp',
       alt: 'Indian train-themed restaurant with a miniature train serving dishes',
       title: 'Train-Themed Restaurant',
       caption: 'An Indian dining experience with a miniature locomotive serving guests.',
     },
     {
       src: '/images/rekk/stainless-display-dessert-showcase.png',
+      webp960: '/images/rekk/stainless-display-dessert-showcase-960.webp',
+      webp1600: '/images/rekk/stainless-display-dessert-showcase-1600.webp',
       alt: 'Stainless-steel dessert display counter with cakes and pastries',
       title: 'Stainless-Steel Display Counter',
       caption: 'An illuminated stainless-steel display counter for cakes and pastries.',
     },
     {
       src: '/images/rekk/three-burner-commercial-range-500x500.jpg',
+      webp960: '',
+      webp1600: '',
       alt: 'Stainless-steel three-burner commercial cooking range',
       title: 'Three-Burner Commercial Range',
       caption: 'A heavy-duty stainless-steel three-burner range for commercial kitchens.',
     },
     {
       src: '/images/industrial-machinery/dairy-plant-setup.jpg',
+      webp960: '/images/industrial-machinery/dairy-plant-setup-960.webp',
+      webp1600: '/images/industrial-machinery/dairy-plant-setup-1600.webp',
       alt: 'Stainless steel tanks and equipment in a dairy processing plant',
       title: 'Food-Grade Processing Lines',
       caption: 'Stainless steel processing equipment designed for food production.',
     },
     {
       src: '/images/industrial-machinery/food-kart.jpg',
+      webp960: '/images/industrial-machinery/food-kart-960.webp',
+      webp1600: '/images/industrial-machinery/food-kart-1600.webp',
       alt: 'Custom stainless steel mobile food service cart',
       title: 'Custom Food Cart Fabrication',
       caption: 'A mobile stainless steel kitchen built for custom service requirements.',
@@ -228,15 +241,53 @@ export const HomeView: React.FC<HomeViewProps> = ({
       : BROCHURE_GALLERY_PHOTOS.filter((photo) => photo.category === selectedBrochureCategory);
   const visibleBrochurePhotos = selectedBrochurePhotos.slice(0, visibleBrochureImageCount);
 
-  // Auto-advance the 5 hero slides; pauses while the user is interacting (hover/touch).
-  const [factorySlidePaused, setFactorySlidePaused] = React.useState(false);
+  // The brochure gallery sits far below the fold. Only render its first photos once the
+  // section is near the viewport so the initial network + decode work stays small and the
+  // hero/above-the-fold content can paint immediately on slow mobile connections.
+  const brochureSectionRef = React.useRef<HTMLElement | null>(null);
+  const [brochureGalleryInView, setBrochureGalleryInView] = React.useState(false);
   React.useEffect(() => {
-    if (factorySlidePaused) return;
+    const el = brochureSectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setBrochureGalleryInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setBrochureGalleryInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Auto-advance the 5 hero slides; pauses while hovering, while the tab is hidden, and on
+  // reduced-motion devices so the slideshow never forces background 3D-tilt work off-screen.
+  const [factorySlidePaused, setFactorySlidePaused] = React.useState(false);
+  const [documentVisible, setDocumentVisible] = React.useState<boolean>(
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  );
+  React.useEffect(() => {
+    const onVisibility = () => setDocumentVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+  React.useEffect(() => {
+    if (factorySlidePaused || !documentVisible) return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion) return;
     const timer = window.setInterval(() => {
       setActiveFactorySlide((current) => (current + 1) % factorySlides.length);
-    }, 5000);
+    }, 6000);
     return () => window.clearInterval(timer);
-  }, [factorySlides.length, factorySlidePaused]);
+  }, [factorySlides.length, factorySlidePaused, documentVisible]);
 
   return (
     <div className="space-y-16 pb-16">
@@ -388,28 +439,36 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       style={{ width: `${100 / factorySlides.length}%` }}
                       aria-hidden={currentFactorySlide !== index}
                     >
-                      <img
-                        src={slide.src}
-                        alt=""
-                        aria-hidden="true"
-                        className="absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-2xl"
-                      />
-                      <img
-                        src={slide.src}
-                        loading={index === 0 ? 'eager' : 'lazy'}
-                        draggable={false}
-                        onError={(event) => {
-                          const image = event.currentTarget;
-                          if (image.dataset.fallbackApplied) {
-                            image.hidden = true;
-                            return;
-                          }
-                          image.dataset.fallbackApplied = '1';
-                          image.src = '/images/rekk/kitche%20photo.jpg';
-                        }}
-                        alt={slide.alt}
-                        className={`relative z-10 h-full w-full object-cover ${heroCropClass}`}
-                      />
+                      <picture className="relative z-10 block h-full w-full">
+                        {/* Responsive WebP variants (960w on phones, 1600w on desktop) are
+                            generated by scripts/optimize-hero-slides.mjs; the <img> below
+                            keeps the original as a fallback for older browsers. */}
+                        {slide.webp960 && slide.webp1600 && (
+                          <source
+                            type="image/webp"
+                            srcSet={`${slide.webp960} 960w, ${slide.webp1600} 1600w`}
+                            sizes="(max-width: 1023px) 100vw, 50vw"
+                          />
+                        )}
+                        <img
+                          src={slide.src}
+                          loading={index === 0 ? 'eager' : 'lazy'}
+                          decoding="async"
+                          fetchPriority={index === 0 ? 'high' : 'low'}
+                          draggable={false}
+                          onError={(event) => {
+                            const image = event.currentTarget;
+                            if (image.dataset.fallbackApplied) {
+                              image.hidden = true;
+                              return;
+                            }
+                            image.dataset.fallbackApplied = '1';
+                            image.src = '/images/rekk/kitche%20photo.jpg';
+                          }}
+                          alt={slide.alt}
+                          className={`h-full w-full object-cover ${heroCropClass}`}
+                        />
+                      </picture>
                     </div>
                   ))}
                 </div>
@@ -658,7 +717,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </section>
 
       {/* Brochure Product Gallery */}
-      <section id="brochure-gallery" className="max-w-7xl mx-auto px-4 sm:px-6">
+      <section id="brochure-gallery" ref={brochureSectionRef} className="max-w-7xl mx-auto px-4 sm:px-6">
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-6">
           <div>
             <span className="text-xs font-bold text-blue-700 uppercase tracking-widest">
@@ -718,7 +777,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-          {visibleBrochurePhotos.map((photo) => (
+          {(brochureGalleryInView ? visibleBrochurePhotos : []).map((photo) => (
             <figure
               key={photo.id}
               className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
@@ -729,6 +788,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   alt={photo.alt}
                   loading="lazy"
                   decoding="async"
+                  width={400}
+                  height={400}
                   className="h-full w-full object-contain"
                 />
               </div>
@@ -737,6 +798,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </figcaption>
             </figure>
           ))}
+          {!brochureGalleryInView &&
+            Array.from({ length: 12 }).map((_, i) => (
+              <div
+                key={`brochure-skeleton-${i}`}
+                className="h-[208px] sm:h-[248px] rounded-xl border border-slate-200 bg-slate-50 animate-pulse"
+                aria-hidden="true"
+              />
+            ))}
         </div>
 
         {visibleBrochureImageCount < selectedBrochurePhotos.length && (
@@ -816,6 +885,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 '/images/manufacturing/stainless-steel-laser-fabrication.jpg'
               }
               alt="Stainless steel laser fabrication"
+              loading="lazy"
+              decoding="async"
               className="kk-3d-img w-full h-80 sm:h-96 object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex items-end p-6">
@@ -857,6 +928,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <img
                     src={sec.imageUrl}
                     alt={sec.title}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-56 object-cover rounded-xl border border-slate-200"
                   />
                 </div>
