@@ -119,14 +119,15 @@ export function detectLanguage(text: string): AiLanguage {
 
 const SYNONYM_GROUPS: string[][] = [
   ['vegetable', 'veggie', 'veg', 'sabzi', 'sabji', 'cutting', 'cutter', 'chopper', 'slicer', 'dicer', 'katne'],
-  ['dough', 'atta', 'maida', 'kneader', 'kneading', 'knead', 'gundhne', 'gundhna', 'aata'],
+  ['dough', 'kneader', 'kneading', 'knead', 'gundhne', 'gundhna', 'maida'],
   ['oven', 'baking', 'bake', 'bakery', 'baker', 'bhatti', 'bhati', 'bhatthi'],
   ['fridge', 'refrigerator', 'chiller', 'freezer', 'cold', 'cooling', 'thanda', 'thanda', 'thanda'],
   ['range', 'chulha', 'chulha', 'stove', 'cooktop', 'burner', 'bhatti'],
   ['ice', 'cream', 'gelato', 'kulfi', 'softy', 'icecream'],
   ['dish', 'washing', 'wash', 'sink', 'bartan', 'bartan', 'scullery'],
   ['table', 'worktable', 'work', 'trolley', 'trolly', 'stand'],
-  ['grinder', 'grinding', 'pulverizer', 'masala', 'mixer', 'mixi'],
+  ['grinder', 'grinding', 'pulverizer', 'masala', 'mixi'],
+  ['mixer', 'mixing', 'blender', 'mix'],
   ['display', 'showcase', 'counter', 'glass'],
   ['exhaust', 'chimney', 'hood', 'canopy', 'duct', 'smoke'],
   ['small', 'mini', 'compact', 'chhota', 'chota', 'portable'],
@@ -398,7 +399,12 @@ export function searchCatalog(
 ): ScoredProduct[] {
   const query = String(rawQuery || '').trim();
   const constraints = extractConstraints(query);
-  const queryTokens = tokenize(query).filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+  // Price/number tokens (e.g. "50000", "1.5") are budget constraints, never product
+  // keywords — exclude them so a price can't fuzzy-match a numeric specification
+  // (the sewing machine matched "50000" via a spec like "5000 stitches/min").
+  const queryTokens = tokenize(query).filter(
+    (t) => t.length >= 3 && !STOPWORDS.has(t) && !/^\d+(?:\.\d+)?$/.test(t) && !/^\d+[kml]$/.test(t)
+  );
   const expanded = expandTokens(queryTokens);
   const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
   const exclude = new Set(options?.excludeIds || []);
@@ -494,7 +500,9 @@ export function searchCatalog(
     }
 
     // Honest score — capped at 100, decays when there are many unmatched terms.
-    const termScore = Math.min(60, nameHits * 22 + specHits * 6 + categoryHits * 14);
+    // Weighting: a real name match (the requested equipment appears in the product
+    // name) must outrank a category-only match so the exact product is always first.
+    const termScore = Math.min(70, nameHits * 30 + specHits * 6 + categoryHits * 10);
     if (termScore === 0 && constraintTotal === 0) continue; // nothing matched at all
     // A product that matched none of the requested equipment terms (name / specs /
     // category) is not a genuine recommendation — drop it, even if it satisfied a
@@ -507,6 +515,17 @@ export function searchCatalog(
     // Relevance penalty when only constraints matched but no semantic keyword did.
     let finalScore = termScore + constraintPart;
     if (termScore === 0) finalScore *= 0.55;
+    // Budget integrity: items over the customer's stated budget are visibly downgraded
+    // (so genuinely in-budget alternatives rank above them), but a strong exact
+    // semantic match (the actual requested product) is not buried under weak noise —
+    // it stays visible with an honest "over budget" reason so the customer can see
+    // the real price and the alternatives.
+    if (constraints.maxBudget && price > constraints.maxBudget) {
+      const over = (price - constraints.maxBudget) / constraints.maxBudget;
+      // Bounded multiplicative penalty (max 30% drop) — enough to prefer in-budget
+      // matches, not enough to hide the exact product.
+      finalScore *= Math.max(0.70, 1 - over * 0.25);
+    }
     // Availability nudge (small, honest)
     if (product.availability === 'In Stock' && isAiProductPurchasable(product)) finalScore += 4;
     finalScore = Math.max(8, Math.min(100, Math.round(finalScore)));
@@ -516,6 +535,9 @@ export function searchCatalog(
     if (nameHits > 0) reasons.push(`name matches your search`);
     if (specHits > 0) reasons.push(`specification match`);
     if (constraints.maxBudget && price > 0 && price <= constraints.maxBudget) reasons.push(`within ₹${constraints.maxBudget.toLocaleString('en-IN')} budget`);
+    if (constraints.maxBudget && price > constraints.maxBudget) {
+      reasons.push(`over ₹${constraints.maxBudget.toLocaleString('en-IN')} budget by ₹${(price - constraints.maxBudget).toLocaleString('en-IN')}`);
+    }
     if (constraints.material && /304|316|stainless|ss/.test(String(product.materialGrade || '').toLowerCase())) reasons.push(`material ${product.materialGrade}`);
     if (product.availability) reasons.push(product.availability);
 

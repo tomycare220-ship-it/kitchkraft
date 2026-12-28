@@ -174,6 +174,41 @@ test('buildComparisonTable uses only published fields and marks missing ones as 
   assert.equal(capRow?.values[1], '—');
 });
 
+test('budget number tokens are excluded from keyword search and over-budget items rank lower', () => {
+  const products = [
+    makeProduct(),
+    makeProduct({
+      id: 'p-kneader',
+      name: 'Spiral Dough Kneader 40L',
+      sku: 'KK-DK-40',
+      price: 92000,
+      discountPrice: undefined,
+      discountPercent: undefined,
+      categoryId: 'bakery-range',
+      capacity: '40 L',
+      motorPower: '2 HP',
+      specifications: { 'Stitch Rate': '50000 stitches per minute', Motor: '2 HP' },
+    }),
+    makeProduct({
+      id: 'p-sewing',
+      name: 'Industrial Sewing Machine',
+      sku: 'KK-SEW-1',
+      price: 39000,
+      discountPrice: undefined,
+      discountPercent: undefined,
+      categoryId: 'industrial-machinery',
+      categoryName: 'Industrial Machinery',
+      capacity: '',
+      specifications: { 'Stitch Rate': '50000 stitches per minute' },
+    }),
+  ];
+  const ranked = searchCatalog(products, 'Show me a commercial dough kneader under 50000 INR', { limit: 3 });
+  assert.equal(ranked[0].product.id, 'p-kneader', 'the real dough kneader must rank first');
+  assert.ok(/over .*budget/i.test(ranked[0].reason), 'over-budget reason must be honest');
+  const sewing = ranked.find((r) => r.product.id === 'p-sewing');
+  assert.ok(!sewing, 'a price token (50000) must not match a spec (50000 stitches) — sewing machine is not a kneader');
+});
+
 test('buildCatalogFallbackReply uses only real catalog cards, never invents data', () => {
   const card = buildAiProductCard(makeProduct(), 88);
   const reply = buildCatalogFallbackReply({ language: 'en', cards: [card], reason: 'quota' });
