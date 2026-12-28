@@ -200,6 +200,54 @@ function expandTokens(tokens: string[]): Set<string> {
   return set;
 }
 
+/**
+ * Devanagari → English equipment keywords. The catalog is written in English, so a
+ * Hindi query like "आइस क्रीम मशीन" must still retrieve real products. Each entry is
+ * [Devanagari phrase, English search keywords].
+ */
+const HINDI_EQUIPMENT_KEYWORDS: Array<[string, string[]]> = [
+  ['आइस क्रीम', ['ice', 'cream']],
+  ['आइसक्रीम', ['ice', 'cream']],
+  ['सब्ज़ी', ['vegetable', 'cutting']],
+  ['सब्जी', ['vegetable', 'cutting']],
+  ['कटर', ['cutting', 'cutter']],
+  ['आटा', ['dough', 'kneader']],
+  ['गूंधने', ['dough', 'kneader']],
+  ['मिक्सर', ['mixer']],
+  ['ओवन', ['oven', 'bakery']],
+  ['बेकरी', ['bakery']],
+  ['फ्रिज', ['refrigerator', 'chiller']],
+  ['रेफ्रिजरेटर', ['refrigerator']],
+  ['फ्रीजर', ['freezer']],
+  ['चिलर', ['chiller']],
+  ['चूल्हा', ['range', 'burner']],
+  ['रेंज', ['range']],
+  ['बर्नर', ['burner']],
+  ['तंदूर', ['tandoor']],
+  ['सिंक', ['sink']],
+  ['बर्तन', ['washing', 'dish']],
+  ['टेबल', ['table', 'worktable']],
+  ['ट्रॉली', ['trolley']],
+  ['डिस्प्ले', ['display', 'showcase']],
+  ['काउंटर', ['counter']],
+  ['ग्राइंडर', ['grinder', 'pulverizer']],
+  ['पल्वराइजर', ['pulverizer']],
+  ['एग्जॉस्ट', ['exhaust', 'hood', 'canopy']],
+  ['चिमनी', ['chimney', 'exhaust']],
+  ['मशीन', ['machine']],
+  ['उपकरण', ['equipment']],
+];
+
+/** Adds English keyword equivalents for any Hindi phrases found in the query. */
+export function expandHindiQueryTerms(query: string): string[] {
+  const q = String(query || '');
+  const extra: string[] = [];
+  for (const [hindi, english] of HINDI_EQUIPMENT_KEYWORDS) {
+    if (q.includes(hindi)) extra.push(...english);
+  }
+  return extra;
+}
+
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (!a.length) return b.length;
@@ -406,6 +454,9 @@ export function searchCatalog(
     (t) => t.length >= 3 && !STOPWORDS.has(t) && !/^\d+(?:\.\d+)?$/.test(t) && !/^\d+[kml]$/.test(t)
   );
   const expanded = expandTokens(queryTokens);
+  // Hindi (Devanagari) queries: add the English equipment keywords for any Hindi
+  // phrase present so real English-named catalog products are retrieved.
+  for (const term of expandHindiQueryTerms(query)) expanded.add(term);
   const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
   const exclude = new Set(options?.excludeIds || []);
   const qLower = query.toLowerCase();

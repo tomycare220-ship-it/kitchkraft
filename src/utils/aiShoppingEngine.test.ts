@@ -209,6 +209,29 @@ test('budget number tokens are excluded from keyword search and over-budget item
   assert.ok(!sewing, 'a price token (50000) must not match a spec (50000 stitches) — sewing machine is not a kneader');
 });
 
+test('Hindi (Devanagari) queries retrieve real English-named catalog products', () => {
+  const products = [
+    makeProduct(),
+    makeProduct({
+      id: 'p-icecream',
+      name: 'Ice Cream Churner 60 L',
+      sku: 'KK-IC-60',
+      categoryId: 'ice-cream-machine',
+      categoryName: 'Ice Cream Machinery',
+      price: 55000,
+      discountPrice: undefined,
+      discountPercent: undefined,
+      capacity: '60 L',
+      motorPower: '2 HP',
+      specifications: { Capacity: '60 L' },
+    }),
+  ];
+  const ice = searchCatalog(products, 'मुझे आइस क्रीम मशीन के बारे में बताइए', { limit: 3 });
+  assert.equal(ice[0]?.product.id, 'p-icecream', 'Hindi ice-cream query must find the ice cream churner');
+  const veg = searchCatalog(products, 'मुझे सब्ज़ी कटर चाहिए', { limit: 3 });
+  assert.equal(veg[0]?.product.id, 'p-veg-cutter', 'Hindi vegetable-cutter query must find the vegetable cutter');
+});
+
 test('buildCatalogFallbackReply uses only real catalog cards, never invents data', () => {
   const card = buildAiProductCard(makeProduct(), 88);
   const reply = buildCatalogFallbackReply({ language: 'en', cards: [card], reason: 'quota' });
