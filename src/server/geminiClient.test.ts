@@ -7,6 +7,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODEL_FALLBACKS,
   MAX_TRANSIENT_ATTEMPTS,
+  PER_MODEL_ATTEMPT_TIMEOUT_MS,
   fingerprintSecret,
   getGeminiHealthStatus,
   isModelUnavailableError,
@@ -130,4 +131,9 @@ test('resolveGeminiModelChain returns de-duplicated chain starting with the conf
 
 test('transient retry budget is bounded (2 attempts) so a slow model cannot multiply latency', () => {
   assert.equal(MAX_TRANSIENT_ATTEMPTS, 2);
+});
+
+test('per-model attempt timeout is capped well under the overall deadline', () => {
+  assert.ok(PER_MODEL_ATTEMPT_TIMEOUT_MS > 0);
+  assert.ok(PER_MODEL_ATTEMPT_TIMEOUT_MS < 18_000, 'one slow model must not consume the whole 18s budget');
 });

@@ -35,7 +35,9 @@ export const GEMINI_MODEL_FALLBACKS = [
 ];
 
 /** End-to-end deadline for one assistant reply (ms). */
-export const DEFAULT_GEMINI_DEADLINE_MS = 22_000;
+export const DEFAULT_GEMINI_DEADLINE_MS = 18_000;
+/** Max time one model attempt may take before we move to the next model. */
+export const PER_MODEL_ATTEMPT_TIMEOUT_MS = 9_000;
 /** Max total attempts for transient (non-quota, non-auth) errors. */
 export const MAX_TRANSIENT_ATTEMPTS = 2;
 /** Backoff before a transient retry (ms). */
@@ -327,13 +329,17 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
         break outer;
       }
 
+      // A single model attempt is bounded by the smaller of: the remaining overall
+      // deadline and the per-model attempt cap — so one slow model cannot consume the
+      // whole budget and block the remaining model fallbacks.
+      const perAttemptMs = Math.min(remaining, PER_MODEL_ATTEMPT_TIMEOUT_MS);
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => {
-          const e: any = new Error(`Gemini reply deadline of ${deadlineMs}ms exceeded`);
+          const e: any = new Error(`Gemini model attempt timed out after ${perAttemptMs}ms`);
           e.name = 'TimeoutError';
           reject(e);
-        }, remaining);
+        }, perAttemptMs);
       });
 
       attemptsUsed++;
@@ -391,6 +397,11 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
             await sleep(backoff);
             continue; // retry same model
           }
+        }
+        if (isTimeoutError(err) && Date.now() < deadlineAt - 500) {
+          // A slow model timed out but there is still budget — try the next (faster) model.
+          console.warn(`[KitchKraft AI] model=${model} attempt timed out (${Math.round(perAttemptMs)}ms); trying next model.`);
+          break; // next model
         }
         console.warn(
           `[KitchKraft AI] model=${model} failed status=${errorStatus(err)} msg=${errorText(err).slice(0, 140)}`
