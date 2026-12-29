@@ -48,6 +48,10 @@ export const CinematicChefWelcomeIntro: React.FC<CinematicChefWelcomeIntroProps>
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  // Show the lightweight studio-photo stage instantly, then upgrade to the WebGL
+  // canvas after the intro has painted — so the 900 KB Three.js chunk never delays
+  // the first frame of the welcome experience.
+  const [enableWebglCanvas, setEnableWebglCanvas] = useState(!!embeddedPreview);
 
   const handleWebglUnavailable = useCallback(() => {
     setWebglUnavailable(true);
@@ -256,6 +260,17 @@ export const CinematicChefWelcomeIntro: React.FC<CinematicChefWelcomeIntroProps>
     setAutoplayBlocked(false);
   }, [isOpen, stopVoicePlayback]);
 
+  // Upgrade from the instant static studio stage to the WebGL canvas shortly after open.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (embeddedPreview) {
+      setEnableWebglCanvas(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setEnableWebglCanvas(true), 1400);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, embeddedPreview]);
+
   // Escape key to Skip Intro cleanly
   useEffect(() => {
     if (!isOpen || embeddedPreview) return;
@@ -424,6 +439,7 @@ export const CinematicChefWelcomeIntro: React.FC<CinematicChefWelcomeIntroProps>
           src={config.animation.backgroundImageUrl}
           alt=""
           aria-hidden="true"
+          decoding="async"
           className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
         />
       )}
@@ -468,7 +484,7 @@ export const CinematicChefWelcomeIntro: React.FC<CinematicChefWelcomeIntroProps>
 
       {/* Main 3D WebGL Stage OR Static Studio Photographic Fallback */}
       <div className="absolute inset-0 z-10">
-        {!webglUnavailable && !reducedMotion ? (
+        {(enableWebglCanvas || embeddedPreview) && !webglUnavailable && !reducedMotion ? (
           <Suspense
             fallback={
               <div className="w-full h-full flex items-center justify-center">

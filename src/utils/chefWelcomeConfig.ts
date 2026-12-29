@@ -18,9 +18,11 @@ import {
 } from '../types';
 import { OFFICIAL_LOGO_URL } from './companyProfile';
 
-export const DEFAULT_MALE_CHEF_STUDIO_URL = '/images/welcome/chef-male-studio.jpg';
-export const DEFAULT_FEMALE_CHEF_STUDIO_URL = '/images/welcome/chef-female-studio.jpg';
-export const DEFAULT_STAGE_BACKDROP_URL = '/images/welcome/stage-backdrop.jpg';
+// Optimized WebP variants (≈10× smaller than the JPEG masters): 606 KB→39 KB, 557 KB→28 KB, 742 KB→76 KB.
+// Originals stay next to them as .jpg files.
+export const DEFAULT_MALE_CHEF_STUDIO_URL = '/images/welcome/chef-male-studio.webp';
+export const DEFAULT_FEMALE_CHEF_STUDIO_URL = '/images/welcome/chef-female-studio.webp';
+export const DEFAULT_STAGE_BACKDROP_URL = '/images/welcome/stage-backdrop.webp';
 
 export const CHEF_WELCOME_STORAGE_KEYS = {
   SESSION_SHOWN: 'kk_chef_welcome_session_shown_v1',

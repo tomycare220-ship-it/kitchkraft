@@ -27,8 +27,9 @@ test('createDefaultChefWelcomeConfig uses studio chefs, official KitchKraft logo
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.maleChef.enabled, true);
   assert.equal(cfg.femaleChef.enabled, true);
-  assert.equal(cfg.maleChef.studioImageUrl, '/images/welcome/chef-male-studio.jpg');
-  assert.equal(cfg.femaleChef.studioImageUrl, '/images/welcome/chef-female-studio.jpg');
+  // Optimized WebP studio images (≈10× smaller than the JPEG masters).
+  assert.equal(cfg.maleChef.studioImageUrl, '/images/welcome/chef-male-studio.webp');
+  assert.equal(cfg.femaleChef.studioImageUrl, '/images/welcome/chef-female-studio.webp');
   assert.equal(cfg.flag.logoUrl, OFFICIAL_LOGO_URL);
   assert.equal(cfg.flag.tricolourBorderEnabled, true);
   assert.equal(cfg.flag.tricolourBorderThickness, 1.0);
@@ -73,7 +74,7 @@ test('sanitizeChefWelcomeConfig blocks XSS URLs, path traversal, and clamps out-
     },
   });
 
-  assert.equal(sanitized.maleChef.studioImageUrl, '/images/welcome/chef-male-studio.jpg');
+  assert.equal(sanitized.maleChef.studioImageUrl, '/images/welcome/chef-male-studio.webp');
   assert.equal(sanitized.maleChef.modelMode, 'studio_realistic');
   assert.equal(sanitized.maleChef.model3dUrl, '');
   assert.equal(sanitized.maleChef.scale, 1.6);
