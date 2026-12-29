@@ -298,6 +298,8 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       el.removeEventListener('timeupdate', handleTimeUpdate);
     };
   }, [
+    showVideoTag,
+    allowVideoMount,
     currentVideoUrl,
     resolved.mode,
     currentItem?.id,
