@@ -30,11 +30,19 @@ PROVIDER="${SMTP_PROVIDER:-titan}"
 : "${SMTP_PASS:?SMTP_PASS is required (the mailbox password / Gmail App Password)}"
 
 if [ "$PROVIDER" = "gmail" ]; then
+  # Gmail: App Password, STARTTLS on 587 (465 is blocked from this VPS)
   SMTP_HOST="smtp.gmail.com"; SMTP_PORT="587"; SMTP_SECURE="false"
 else
-  SMTP_HOST="smtp.titan.email"; SMTP_PORT="465"; SMTP_SECURE="true"
+  # Titan (kitchkraft.in's own mail host) — STARTTLS on 587 (verified reachable from the VPS)
+  SMTP_HOST="smtp.titan.email"; SMTP_PORT="587"; SMTP_SECURE="false"
 fi
 SMTP_FROM="KitchKraft Industries <${SMTP_USER}>"
+
+# Optional override: SMTP_HOST/SMTP_PORT/SMTP_SECURE env vars win if provided.
+
+[ -n "${SMTP_HOST_OVERRIDE:-}" ] && SMTP_HOST="$SMTP_HOST_OVERRIDE"
+[ -n "${SMTP_PORT_OVERRIDE:-}" ] && SMTP_PORT="$SMTP_PORT_OVERRIDE"
+[ -n "${SMTP_SECURE_OVERRIDE:-}" ] && SMTP_SECURE="$SMTP_SECURE_OVERRIDE"
 
 echo "== KitchKraft SMTP setup: provider=$PROVIDER host=$SMTP_HOST:$SMTP_PORT user=$SMTP_USER =="
 [ -f "$ENV_FILE" ] || { echo "FATAL: $ENV_FILE not found"; exit 1; }
