@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
@@ -18,26 +18,22 @@ export default defineConfig(() => {
       // showroom & welcome intro; jspdf only on document views; firebase on auth).
       rollupOptions: {
         output: {
+          // NOTE: only libraries that are large AND safe to isolate are pinned here.
+          // jspdf and the previous catch-all `vendor` chunk were removed: pinning them
+          // made Vite's module-preload helper live inside the jspdf chunk, which dragged
+          // the whole 350 KB PDF library into the initial homepage preload. Letting
+          // Rollup place lazily-imported libraries naturally keeps them out of the
+          // first-paint graph.
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;
             const norm = id.replace(/\\/g, '/');
             if (norm.includes('/three/') || norm.includes('@types/three')) return 'vendor-three';
-            if (
-              norm.includes('@google/genai') ||
-              norm.includes('google-maps') ||
-              norm.includes('react-google-maps')
-            ) {
-              return 'vendor-maps-ai';
-            }
-            if (norm.includes('jspdf')) return 'vendor-pdf';
-            if (norm.includes('qrcode')) return 'vendor-qr';
             if (norm.includes('firebase') || norm.includes('@firebase')) return 'vendor-firebase';
             if (norm.includes('lucide-react')) return 'vendor-icons';
-            if (norm.includes('framer-motion') || norm.includes('/motion/')) return 'vendor-motion';
             if (norm.includes('react-dom') || norm.includes('/react/') || norm.includes('scheduler')) {
               return 'vendor-react';
             }
-            return 'vendor';
+            return undefined;
           },
         },
       },

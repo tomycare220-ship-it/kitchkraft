@@ -67,6 +67,11 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
   const [activeIndex, setActiveIndex] = useState(0);
   const [videoReady, setVideoReady] = useState(false);
   const [autoplayFailed, setAutoplayFailed] = useState(false);
+  // The hero video (often several MB) is only mounted AFTER the page has painted
+  // and the browser is idle, on connections that are not data-saver/2G/3G. Until
+  // then the instant poster image is shown — this removes the multi-second
+  // white/slow first paint caused by the video download competing with JS/CSS.
+  const [allowVideoMount, setAllowVideoMount] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -113,6 +118,42 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       window.removeEventListener(CACHE_UPDATE_EVENT, onCacheInvalidated);
     };
   }, [pageKey, isPreviewMode, previewPayload]);
+
+  // Defer hero video mounting until after first paint + idle (and skip on slow
+  // connections / data-saver) so the poster shows instantly and the video streams in
+  // when the page is quiet. Admin previews skip the gate so playback is immediate.
+  useEffect(() => {
+    if (isPreviewMode) {
+      setAllowVideoMount(true);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    // Respect the user's Data Saver preference and very slow connections:
+    const conn = (navigator as any).connection;
+    const connType = String(conn?.effectiveType || '');
+    const saveData = Boolean(conn?.saveData);
+    if (saveData || connType === 'slow-2g' || connType === '2g') {
+      setAllowVideoMount(false);
+      return;
+    }
+    let cancelled = false;
+    const start = () => {
+      if (cancelled) return;
+      // Wait a little after load so the critical hero content paints first.
+      const schedule = () => {
+        if (cancelled) return;
+        setAllowVideoMount(true);
+      };
+      const idle = (window as any).requestIdleCallback;
+      if (typeof idle === 'function') idle(schedule, { timeout: 2500 });
+      else window.setTimeout(schedule, 1200);
+    };
+    const timer = window.setTimeout(start, pageKey === 'home' ? 1500 : 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isPreviewMode, pageKey]);
 
   // Track responsive mobile viewport unless forced by admin preview
   useEffect(() => {
@@ -183,10 +224,14 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       : '';
   const currentPosterUrl = mobileHomePosterUrl || configuredPosterUrl;
 
+  // Whether the <video> element should be mounted (mode=video, not failed, after the defer gate).
+  const showVideoTag =
+    resolved.mode === 'video' && Boolean(currentVideoUrl) && !autoplayFailed && allowVideoMount;
+
   // Apply playbackRate, start/end clip trimming, and autoplay safely
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || resolved.mode !== 'video' || !currentItem || !currentVideoUrl) return;
+    if (!el || !showVideoTag || !currentItem || !currentVideoUrl) return;
 
     setVideoReady(false);
     setAutoplayFailed(false);
@@ -268,7 +313,7 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
   useEffect(() => {
     const container = containerRef.current;
     const el = videoRef.current;
-    if (!container || !el || resolved.mode !== 'video') return;
+    if (!container || !el || !showVideoTag) return;
 
     const syncPlayState = () => {
       const shouldPlay =
@@ -301,7 +346,7 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       observer?.disconnect();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [resolved.mode, currentItem?.display.autoplay, autoplayFailed, currentVideoUrl]);
+  }, [showVideoTag, currentItem?.display.autoplay, autoplayFailed, currentVideoUrl]);
 
   if (!resolved.shouldRender || !currentItem) {
     return null;
@@ -316,8 +361,6 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
   );
   const objectPosition = OBJECT_POS_MAP[display.objectPosition] || 'center center';
   const fadeDuration = display.smoothTransition ? `${Math.max(150, display.fadeInMs || 500)}ms` : '0ms';
-  const showVideoTag = resolved.mode === 'video' && Boolean(currentVideoUrl) && !autoplayFailed;
-
   return (
     <div
       ref={containerRef}

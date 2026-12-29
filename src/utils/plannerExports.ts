@@ -1,5 +1,13 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+// jsPDF + jspdf-autotable (~350 KB) are loaded on demand only when a PDF is exported.
+type JsPdfCtor = typeof import('jspdf').jsPDF;
+type AutoTableFn = typeof import('jspdf-autotable').default;
+async function loadPdfLibs(): Promise<{ jsPDF: JsPdfCtor; autoTable: AutoTableFn }> {
+  const [jspdfMod, autoTableMod] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return { jsPDF: jspdfMod.jsPDF, autoTable: autoTableMod.default };
+}
 import {
   PlacedEquipmentItem,
   PlannerCustomShape,
@@ -27,7 +35,7 @@ export function exportDataUrlPng(dataUrl: string, filename: string) {
   triggerDownload(dataUrl, filename);
 }
 
-export function export2DBlueprintPdf(params: {
+export async function export2DBlueprintPdf(params: {
   designName: string;
   room: RoomConfig;
   unit: PlannerUnit;
@@ -35,6 +43,7 @@ export function export2DBlueprintPdf(params: {
   utilityOnly?: boolean;
 }) {
   const { designName, room, unit, plan2dDataUrl, utilityOnly } = params;
+  const { jsPDF } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, 297, 20, 'F');
@@ -124,7 +133,7 @@ export function exportEquipmentListCsv(params: {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export function exportCompleteProjectReportPdf(params: {
+export async function exportCompleteProjectReportPdf(params: {
   designName: string;
   room: RoomConfig;
   items: PlacedEquipmentItem[];
@@ -149,6 +158,7 @@ export function exportCompleteProjectReportPdf(params: {
     utility2dDataUrl,
   } = params;
 
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   // Cover Header

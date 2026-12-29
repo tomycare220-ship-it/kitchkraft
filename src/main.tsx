@@ -2,7 +2,9 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { FirebaseAuthProvider } from './context/FirebaseAuthContext';
+// Lazy wrapper: the Firebase SDK (auth + firestore + idb ≈ 1 MB) is loaded AFTER
+// first paint / on auth use instead of blocking the homepage bundle.
+import { FirebaseAuthProvider } from './context/LazyFirebaseAuthProvider';
 import { formatConsoleErrorArgs, isGmpQuotaErrorArgs } from './utils/gmpErrorFilter';
 
 // Google Maps Demo Key Two-Tier Quota Defense (Section 8 Case A)
@@ -31,9 +33,9 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-// Render the application shell immediately. FirebaseAuthProvider initialises auth
-// asynchronously and NEVER gates first paint — previously public pages waited on the
-// auth listener + Firestore round-trips before anything became visible.
+// Render the application shell immediately. The lazy FirebaseAuthProvider loads the
+// Firebase SDK only after the first paint (or immediately on auth routes), so public
+// pages like the homepage never download it before they can render.
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <FirebaseAuthProvider>

@@ -7,12 +7,16 @@ import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODEL_FALLBACKS,
   MAX_TRANSIENT_ATTEMPTS,
+  MODEL_COOLDOWN_MS,
   PER_MODEL_ATTEMPT_TIMEOUT_MS,
   fingerprintSecret,
   getGeminiHealthStatus,
+  getModelAttemptOrder,
   isModelUnavailableError,
   isQuotaOrRateError,
+  markModelUnhealthy,
   normalizeGeminiError,
+  resetModelHealth,
   resolveGeminiApiKey,
   resolveGeminiModelChain,
 } from './geminiClient.ts';
@@ -136,4 +140,27 @@ test('transient retry budget is bounded (2 attempts) so a slow model cannot mult
 test('per-model attempt timeout is capped well under the overall deadline', () => {
   assert.ok(PER_MODEL_ATTEMPT_TIMEOUT_MS > 0);
   assert.ok(PER_MODEL_ATTEMPT_TIMEOUT_MS < 18_000, 'one slow model must not consume the whole 18s budget');
+});
+
+test('quota-exhausted models are moved to the back of the attempt order during cooldown', () => {
+  resetModelHealth();
+  const chain = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+  assert.deepEqual(getModelAttemptOrder(chain), chain, 'no health info → original order');
+
+  markModelUnhealthy('gemini-3.5-flash', 'quota');
+  const after = getModelAttemptOrder(chain);
+  assert.deepEqual(after, ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash'], 'quota-cooled model must be tried last');
+
+  // After the cooldown expires the model is tried first again.
+  const later = getModelAttemptOrder(chain, Date.now() + MODEL_COOLDOWN_MS + 1000);
+  assert.deepEqual(later, chain);
+  resetModelHealth();
+});
+
+test('404-unavailable models are also deprioritised during cooldown', () => {
+  resetModelHealth();
+  const chain = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+  markModelUnhealthy('gemini-3.5-flash', 'unavailable');
+  assert.equal(getModelAttemptOrder(chain)[0], 'gemini-3.5-flash-lite');
+  resetModelHealth();
 });

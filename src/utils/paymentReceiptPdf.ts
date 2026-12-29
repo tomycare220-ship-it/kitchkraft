@@ -1,6 +1,16 @@
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { CentralPaymentTransaction, WebsiteSettings } from '../types';
+
+// jsPDF + jspdf-autotable (~350 KB) are loaded only when a PDF is actually exported.
+async function loadPdfLibs(): Promise<{
+  jsPDF: typeof import('jspdf').default;
+  autoTable: typeof import('jspdf-autotable').default;
+}> {
+  const [jspdfMod, autoTableMod] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return { jsPDF: jspdfMod.default, autoTable: autoTableMod.default };
+}
 import { formatInrAmount } from './centralPayment';
 
 const NAVY_RGB: [number, number, number] = [11, 45, 92]; // #0B2D5C
@@ -9,10 +19,11 @@ const GOLD_RGB: [number, number, number] = [200, 155, 60]; // #C89B3C
 const SLATE_TEXT: [number, number, number] = [30, 41, 59];
 const MUTED_TEXT: [number, number, number] = [100, 116, 139];
 
-export function downloadPaymentReceiptPdf(
+export async function downloadPaymentReceiptPdf(
   tx: CentralPaymentTransaction,
   settings?: Partial<WebsiteSettings>
-): void {
+): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = 15;
@@ -173,11 +184,12 @@ export function downloadPaymentReceiptPdf(
   doc.save(`KitchKraft_Receipt_${tx.receiptNumber || tx.transactionId}.pdf`);
 }
 
-export function downloadTransactionsReportPdf(
+export async function downloadTransactionsReportPdf(
   transactions: CentralPaymentTransaction[],
   settings?: Partial<WebsiteSettings>,
   filterSummary = 'All Transactions'
-): void {
+): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const margin = 12;
   const pageWidth = doc.internal.pageSize.getWidth();

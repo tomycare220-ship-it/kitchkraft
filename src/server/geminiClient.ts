@@ -34,10 +34,44 @@ export const GEMINI_MODEL_FALLBACKS = [
   'gemini-2.5-flash-lite',
 ];
 
-/** End-to-end deadline for one assistant reply (ms). */
-export const DEFAULT_GEMINI_DEADLINE_MS = 18_000;
+/** How long a model that returned 404/429 is deprioritised before being tried first again. */
+export const MODEL_COOLDOWN_MS = 10 * 60 * 1000;
+
+/**
+ * Per-model health memory (process-local). A model that just answered 429 (quota
+ * exhausted) or 404 (not available for this key) is moved to the back of the chain for
+ * MODEL_COOLDOWN_MS so subsequent requests don't waste 9s re-discovering the same
+ * failure on every single ask.
+ */
+const modelHealth = new Map<string, { until: number; reason: 'quota' | 'unavailable' }>();
+
+/** Marks a model unhealthy (internal). */
+export function markModelUnhealthy(model: string, reason: 'quota' | 'unavailable', cooldownMs = MODEL_COOLDOWN_MS): void {
+  modelHealth.set(model, { until: Date.now() + cooldownMs, reason });
+}
+
+/** Clears health memory (tests). */
+export function resetModelHealth(): void {
+  modelHealth.clear();
+}
+
+/** Returns the models to try in priority order for the current moment. */
+export function getModelAttemptOrder(chain: string[], now = Date.now()): string[] {
+  const healthy: string[] = [];
+  const cooling: string[] = [];
+  for (const model of chain) {
+    const h = modelHealth.get(model);
+    if (h && h.until > now) cooling.push(model);
+    else healthy.push(model);
+  }
+  // Healthy models first (original order), then cooling models as last-resort fallbacks.
+  return [...healthy, ...cooling];
+}
+
+/** End-to-end deadline for one assistant reply (ms) — comfortably below the 30 s client cap. */
+export const DEFAULT_GEMINI_DEADLINE_MS = 20_000;
 /** Max time one model attempt may take before we move to the next model. */
-export const PER_MODEL_ATTEMPT_TIMEOUT_MS = 9_000;
+export const PER_MODEL_ATTEMPT_TIMEOUT_MS = 8_000;
 /** Max total attempts for transient (non-quota, non-auth) errors. */
 export const MAX_TRANSIENT_ATTEMPTS = 2;
 /** Backoff before a transient retry (ms). */
@@ -293,7 +327,9 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
 
   const deadlineMs = Math.max(3000, options.deadlineMs ?? DEADLINE_MS);
   const deadlineAt = Date.now() + deadlineMs;
-  const modelsToTry = resolveGeminiModelChain();
+  // Models that recently failed with quota/404 are tried last so they don't eat the
+  // per-model timeout before the working model is reached.
+  const modelsToTry = getModelAttemptOrder(resolveGeminiModelChain());
 
   const userParts: any[] = [{ text: options.message }];
   if (options.image?.dataBase64) {
@@ -365,6 +401,8 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
           lastError = new GeminiError('Assistant returned an empty response. Please try asking again.', 502, 'empty_response');
           break; // try next model
         }
+        // A successful reply clears any previous cooldown for this model.
+        modelHealth.delete(model);
         console.info(
           `[KitchKraft AI] reply ok model=${model} attempt=${attemptsUsed} elapsedMs=${Date.now() - startedAt} chars=${text.length}`
         );
@@ -373,11 +411,13 @@ export async function generateKitchKraftAssistantReply(options: GeminiGenerateOp
         lastError = err;
 
         if (isModelUnavailableError(err)) {
+          markModelUnhealthy(model, 'unavailable');
           console.warn(`[KitchKraft AI] model=${model} unavailable (404); trying next model.`);
           break; // next model
         }
         if (isQuotaOrRateError(err)) {
           // Quota is per model — try the next model immediately (separate bucket).
+          markModelUnhealthy(model, 'quota');
           console.warn(
             `[KitchKraft AI] model=${model} quota/rate limited (${errorStatus(err)}); trying next model.`
           );

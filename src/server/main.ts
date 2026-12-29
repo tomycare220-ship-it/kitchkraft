@@ -61,7 +61,9 @@ import {
   GeminiError,
   generateKitchKraftAssistantReply,
   getGeminiHealthStatus,
+  getModelAttemptOrder,
   normalizeGeminiError,
+  resolveGeminiModelChain,
 } from './geminiClient.ts';
 import {
   AiAssistantResponsePayload,
@@ -4788,6 +4790,55 @@ const inquiryDedupeCache = new Map<string, number>();
 const INQUIRY_DEDUPE_WINDOW_MS = 2 * 60 * 1000; // ignore identical re-submits within 2 minutes
 const REQUIRED_INQUIRY_RECIPIENT = DEFAULT_INQUIRY_RECIPIENT_EMAIL;
 
+// Background auto-retry for failed enquiry notification emails (safe, bounded).
+// Only transient SMTP failures are retried (never smtp_not_configured / auth errors),
+// and each log is updated in place so one enquiry is never emailed twice.
+const inquiryEmailRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+const INQUIRY_EMAIL_RETRY_DELAYS_MS = [60_000, 5 * 60_000]; // 1 min, then 5 min after that
+
+function scheduleInquiryEmailAutoRetry(
+  logId: string,
+  payload: any,
+  recipientEmail: string,
+  websiteSettings: any,
+  attemptIndex = 0
+): void {
+  const delay = INQUIRY_EMAIL_RETRY_DELAYS_MS[attemptIndex];
+  if (delay === undefined) return;
+  const timer = setTimeout(async () => {
+    inquiryEmailRetryTimers.delete(timer);
+    try {
+      const existing = db.getInquiryEmailLogById(logId);
+      if (!existing || existing.status === 'sent') return; // already delivered — never double-send
+      if (!isInquiryEmailTransportConfigured()) return; // SMTP not set up on this server
+      const result = await sendInquiryNotificationEmail({ inquiry: payload, recipientEmail, settings: websiteSettings });
+      const nowIso = new Date().toISOString();
+      await db.updateInquiryEmailLog(logId, (prev) => ({
+        ...prev,
+        status: result.sent ? 'sent' : 'failed',
+        provider: result.provider,
+        messageId: result.messageId || prev.messageId,
+        error: result.sent ? undefined : result.error,
+        attempts: (prev.attempts || 1) + 1,
+        lastAttemptAt: nowIso,
+        sentAt: result.sent ? nowIso : prev.sentAt,
+        triggeredBy: 'Automatic retry (Website Inquiry)',
+      }));
+      if (result.sent) {
+        console.info('[InquiryEmail] Auto-retry delivered enquiry email log=' + logId + ' messageId=' + result.messageId);
+      } else {
+        console.warn('[InquiryEmail] Auto-retry attempt ' + (attemptIndex + 1) + ' failed log=' + logId + ': ' + (result.error || '').slice(0, 160));
+        scheduleInquiryEmailAutoRetry(logId, payload, recipientEmail, websiteSettings, attemptIndex + 1);
+      }
+    } catch (e: any) {
+      console.error('[InquiryEmail] Auto-retry crashed:', e?.message || e);
+    }
+  }, delay);
+  // Don't keep the process alive only for a retry timer.
+  if (typeof timer === 'object' && timer && typeof (timer as any).unref === 'function') (timer as any).unref();
+  inquiryEmailRetryTimers.add(timer);
+}
+
 function pruneInquiryDedupeCache(now: number): void {
   for (const [key, ts] of inquiryDedupeCache.entries()) {
     if (now - ts > INQUIRY_DEDUPE_WINDOW_MS) inquiryDedupeCache.delete(key);
@@ -4921,6 +4972,12 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         };
         if (!sendResult.sent) {
           console.error('[InquiryEmail] Delivery failed for lead ' + lead.id + ': ' + (sendResult.error || 'unknown error'));
+          // Safe automatic retry for transient failures when SMTP is configured (max 2
+          // extra attempts, never for smtp_not_configured/auth). Duplicate protection:
+          // only retries the same log record and marks it sent once delivered.
+          if (isInquiryEmailTransportConfigured() && sendResult.provider !== 'SMTP (Not Configured)') {
+            scheduleInquiryEmailAutoRetry(logRecord.id, payloadSnapshot, recipientEmail, websiteSettings);
+          }
         }
       } else {
         const nowIso = new Date().toISOString();
@@ -8598,6 +8655,8 @@ app.get('/api/ai/health', (_req, res) => {
     reason: health.reason || null,
     catalogConnected: true,
     market: 'India (Domestic) (INR)',
+    // Current model attempt priority (quota/404-cooled models moved to the back).
+    modelOrder: getModelAttemptOrder(resolveGeminiModelChain()),
   });
 });
 
@@ -8803,8 +8862,57 @@ app.post('/api/ai/assistant-chat', async (req, res) => {
 async function startServer() {
   const server = http.createServer(app);
 
+  // One-time catch-up: if SMTP is configured (now or after a fix), retry the most
+  // recent enquiries whose notification email previously failed. Bounded to 25 and
+  // guarded on `status !== 'sent'` so it can never email the same enquiry twice.
+  async function recoverFailedInquiryEmailsOnce(): Promise<void> {
+    if (!isInquiryEmailTransportConfigured()) return;
+    try {
+      const settings = db.getSettings();
+      const emailSettings = db.getInquiryEmailSettings();
+      if (!emailSettings.enabled) return;
+      const failedLogs = db
+        .getInquiryEmailLogs(60)
+        .filter((l) => l.status === 'failed' && l.payloadSnapshot && !l.isTest)
+        .slice(0, 25);
+      if (failedLogs.length === 0) return;
+      console.info(`[InquiryEmail] Startup recovery: retrying ${failedLogs.length} failed enquiry email(s)`);
+      for (const log of failedLogs) {
+        const fresh = db.getInquiryEmailLogById(log.id);
+        if (!fresh || fresh.status === 'sent') continue; // never double-send
+        const recipient = validateRecipientEmail(emailSettings.recipientEmail).valid
+          ? emailSettings.recipientEmail
+          : REQUIRED_INQUIRY_RECIPIENT;
+        const result = await sendInquiryNotificationEmail({
+          inquiry: log.payloadSnapshot!,
+          recipientEmail: recipient,
+          settings,
+        });
+        const nowIso = new Date().toISOString();
+        await db.updateInquiryEmailLog(log.id, (prev) => ({
+          ...prev,
+          status: result.sent ? 'sent' : 'failed',
+          provider: result.provider,
+          messageId: result.messageId || prev.messageId,
+          error: result.sent ? undefined : result.error,
+          attempts: (prev.attempts || 1) + 1,
+          lastAttemptAt: nowIso,
+          sentAt: result.sent ? nowIso : prev.sentAt,
+          triggeredBy: 'Startup recovery retry',
+        }));
+        if (result.sent) console.info(`[InquiryEmail] Startup recovery delivered log=${log.id}`);
+      }
+    } catch (e: any) {
+      console.warn('[InquiryEmail] Startup recovery skipped:', e?.message || e);
+    }
+  }
+
   if (process.env.NODE_ENV === 'production') {
     await dbInitPromise;
+    // Run after the server is listening so it never delays boot/health checks.
+    server.once('listening', () => {
+      setTimeout(() => void recoverFailedInquiryEmailsOnce(), 8000);
+    });
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {

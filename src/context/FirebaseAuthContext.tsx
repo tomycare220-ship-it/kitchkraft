@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+} from "react";
 import {
   User,
   onAuthStateChanged,
@@ -6,7 +12,7 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signOut,
-} from 'firebase/auth';
+} from "firebase/auth";
 import {
   collection,
   deleteDoc,
@@ -18,20 +24,27 @@ import {
   serverTimestamp,
   setDoc,
   where,
-} from 'firebase/firestore';
+} from "firebase/firestore";
 import {
   firebaseAuth,
   firestoreDb,
   googleAuthProvider,
   handleFirestoreError,
   OperationType,
-} from '../lib/firebase';
+} from "../lib/firebase";
 
 export interface StudioNoteItem {
   id: string;
   uid: string;
   title: string;
-  category: 'chat' | 'search' | 'maps' | 'transcript' | 'image' | 'video' | 'music';
+  category:
+    | "chat"
+    | "search"
+    | "maps"
+    | "transcript"
+    | "image"
+    | "video"
+    | "music";
   prompt: string;
   summary: string;
   model: string;
@@ -59,7 +72,7 @@ interface FirebaseAuthContextValue {
   getIdToken: () => Promise<string | null>;
   saveStudioNote: (note: {
     title: string;
-    category: StudioNoteItem['category'];
+    category: StudioNoteItem["category"];
     prompt: string;
     summary: string;
     model: string;
@@ -75,35 +88,53 @@ interface FirebaseAuthContextValue {
   refreshSqlBlueprints: () => Promise<void>;
 }
 
-const FirebaseAuthContext = createContext<FirebaseAuthContextValue | null>(null);
+const FirebaseAuthContext = createContext<FirebaseAuthContextValue | null>(
+  null,
+);
 
 function isTransientOfflineError(err: unknown): boolean {
-  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-  const msg = err instanceof Error ? err.message : String(err || '');
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code)
+      : "";
+  const msg = err instanceof Error ? err.message : String(err || "");
   return (
-    code === 'unavailable' ||
-    msg.includes('client is offline') ||
-    msg.includes('Could not reach Cloud Firestore backend')
+    code === "unavailable" ||
+    msg.includes("client is offline") ||
+    msg.includes("Could not reach Cloud Firestore backend")
   );
 }
 
 function extractCreatedAtMillis(val: unknown): number {
   if (!val) return 0;
-  if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+  if (
+    typeof val === "object" &&
+    val !== null &&
+    "toMillis" in val &&
+    typeof (val as { toMillis?: unknown }).toMillis === "function"
+  ) {
     return (val as { toMillis: () => number }).toMillis();
   }
-  if (typeof val === 'object' && val !== null && 'seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+  if (
+    typeof val === "object" &&
+    val !== null &&
+    "seconds" in val &&
+    typeof (val as { seconds?: unknown }).seconds === "number"
+  ) {
     return (val as { seconds: number }).seconds * 1000;
   }
   return 0;
 }
 
-async function ensureUserDocuments(user: User, isBackgroundSync = false): Promise<void> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+async function ensureUserDocuments(
+  user: User,
+  isBackgroundSync = false,
+): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return;
   }
 
-  const userDocRef = doc(firestoreDb, 'users', user.uid);
+  const userDocRef = doc(firestoreDb, "users", user.uid);
   let userExists = false;
   try {
     const snap = await getDoc(userDocRef);
@@ -117,7 +148,11 @@ async function ensureUserDocuments(user: User, isBackgroundSync = false): Promis
 
   if (!userExists) {
     try {
-      const displayName = (user.displayName || user.email?.split('@')[0] || 'KitchKraft User').slice(0, 100);
+      const displayName = (
+        user.displayName ||
+        user.email?.split("@")[0] ||
+        "KitchKraft User"
+      ).slice(0, 100);
       await setDoc(userDocRef, {
         uid: user.uid,
         displayName,
@@ -132,7 +167,7 @@ async function ensureUserDocuments(user: User, isBackgroundSync = false): Promis
     }
   }
 
-  const privateDocRef = doc(firestoreDb, 'users', user.uid, 'private', 'info');
+  const privateDocRef = doc(firestoreDb, "users", user.uid, "private", "info");
   let privateExists = false;
   try {
     const privateSnap = await getDoc(privateDocRef);
@@ -141,12 +176,16 @@ async function ensureUserDocuments(user: User, isBackgroundSync = false): Promis
     if (isBackgroundSync && isTransientOfflineError(err)) {
       return;
     }
-    handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/info`);
+    handleFirestoreError(
+      err,
+      OperationType.GET,
+      `users/${user.uid}/private/info`,
+    );
   }
 
   if (!privateExists) {
     try {
-      const email = (user.email || 'user@kitchkraft.in').slice(0, 254);
+      const email = (user.email || "user@kitchkraft.in").slice(0, 254);
       const payload: Record<string, unknown> = {
         uid: user.uid,
         email,
@@ -160,12 +199,18 @@ async function ensureUserDocuments(user: User, isBackgroundSync = false): Promis
       if (isBackgroundSync && isTransientOfflineError(err)) {
         return;
       }
-      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/private/info`);
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `users/${user.uid}/private/info`,
+      );
     }
   }
 }
 
-export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -173,18 +218,18 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [studioNotes, setStudioNotes] = useState<StudioNoteItem[]>([]);
   const [sqlBlueprints, setSqlBlueprints] = useState<SqlBlueprintItem[]>([]);
   const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
-    typeof navigator === 'undefined' ? true : navigator.onLine
+    typeof navigator === "undefined" ? true : navigator.onLine,
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
     const handleOnline = () => setIsBrowserOnline(true);
     const handleOffline = () => setIsBrowserOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
     };
   }, []);
 
@@ -201,7 +246,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return;
     }
     try {
-      const res = await fetch('/api/sql/blueprints', {
+      const res = await fetch("/api/sql/blueprints", {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -220,7 +265,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   useEffect(() => {
     let pending = false;
     try {
-      pending = sessionStorage.getItem('kk_google_redirect_pending') === '1';
+      pending = sessionStorage.getItem("kk_google_redirect_pending") === "1";
     } catch {
       pending = false;
     }
@@ -230,38 +275,46 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       try {
         const redirectResult = await getRedirectResult(firebaseAuth);
         try {
-          sessionStorage.removeItem('kk_google_redirect_pending');
+          sessionStorage.removeItem("kk_google_redirect_pending");
         } catch {
           // ignore
         }
         if (cancelled || !redirectResult?.user) return;
         const idToken = await redirectResult.user.getIdToken();
-        const res = await fetch('/api/auth/google', {
-          method: 'POST',
+        const res = await fetch("/api/auth/google", {
+          method: "POST",
           headers: { Authorization: `Bearer ${idToken}` },
         });
         const data = await res.json().catch(() => ({}));
         if (cancelled || !res.ok || !data?.user) {
-          setAuthError(data?.error || 'Google sign-in could not be completed. Please try again.');
+          setAuthError(
+            data?.error ||
+              "Google sign-in could not be completed. Please try again.",
+          );
           return;
         }
         if (data.token) {
           try {
-            localStorage.setItem('kk_auth_token', data.token);
+            localStorage.setItem("kk_auth_token", data.token);
           } catch {
             // ignore storage errors
           }
         }
         try {
           window.dispatchEvent(
-            new CustomEvent('kk-google-redirect-authenticated', { detail: { user: data.user } })
+            new CustomEvent("kk-google-redirect-authenticated", {
+              detail: { user: data.user },
+            }),
           );
         } catch {
           // ignore custom event errors in non-browser environments
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed.';
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Google sign-in could not be completed.";
           setAuthError(msg);
         }
       }
@@ -289,7 +342,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           }
           try {
             const token = await user.getIdToken();
-            await fetch('/api/sql/me', {
+            await fetch("/api/sql/me", {
               headers: { Authorization: `Bearer ${token}` },
             });
             await refreshSqlBlueprints();
@@ -316,8 +369,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         // Handled via structured logger
       });
     };
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
   }, [authReady, firebaseUser, isBrowserOnline]);
 
   // Real-time Firestore listener for owner-scoped studioNotes (guarded by authReady, uid & online state)
@@ -329,9 +382,9 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const notesPath = `users/${firebaseUser.uid}/studioNotes`;
     const notesQuery = query(
-      collection(firestoreDb, 'users', firebaseUser.uid, 'studioNotes'),
-      where('uid', '==', firebaseUser.uid),
-      limit(50)
+      collection(firestoreDb, "users", firebaseUser.uid, "studioNotes"),
+      where("uid", "==", firebaseUser.uid),
+      limit(50),
     );
 
     const unsub = onSnapshot(
@@ -340,9 +393,13 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         const list: StudioNoteItem[] = snapshot.docs
           .map((d) => ({
             id: d.id,
-            ...(d.data() as Omit<StudioNoteItem, 'id'>),
+            ...(d.data() as Omit<StudioNoteItem, "id">),
           }))
-          .sort((a, b) => extractCreatedAtMillis(b.createdAt) - extractCreatedAtMillis(a.createdAt));
+          .sort(
+            (a, b) =>
+              extractCreatedAtMillis(b.createdAt) -
+              extractCreatedAtMillis(a.createdAt),
+          );
         setStudioNotes(list);
       },
       (err) => {
@@ -352,7 +409,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         } catch {
           // Structured error logged; keep app interactive
         }
-      }
+      },
     );
 
     return () => unsub();
@@ -366,14 +423,19 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return result.user;
     } catch (err: unknown) {
       const code =
-        typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+        typeof err === "object" && err !== null && "code" in err
+          ? String(err.code)
+          : "";
       // Popup blocked or unsupported environment: fall back to a full-page redirect
       // so the user can still complete Google sign-in.
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      if (
+        code === "auth/popup-blocked" ||
+        code === "auth/operation-not-supported-in-this-environment"
+      ) {
         try {
           // Mark that a redirect is in progress so the UI does not show a false error.
           try {
-            sessionStorage.setItem('kk_google_redirect_pending', '1');
+            sessionStorage.setItem("kk_google_redirect_pending", "1");
           } catch {
             // ignore storage errors
           }
@@ -381,20 +443,24 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           return null;
         } catch (redirectErr: unknown) {
           try {
-            sessionStorage.removeItem('kk_google_redirect_pending');
+            sessionStorage.removeItem("kk_google_redirect_pending");
           } catch {
             // ignore
           }
-          const rMsg = redirectErr instanceof Error ? redirectErr.message : String(redirectErr || 'Google sign-in failed.');
+          const rMsg =
+            redirectErr instanceof Error
+              ? redirectErr.message
+              : String(redirectErr || "Google sign-in failed.");
           setAuthError(rMsg);
           throw redirectErr;
         }
       }
-      const msg = code === 'auth/popup-closed-by-user'
-        ? 'Google sign-in popup was closed before completing.'
-        : err instanceof Error
-        ? err.message
-        : String(err || 'Google sign-in failed.');
+      const msg =
+        code === "auth/popup-closed-by-user"
+          ? "Google sign-in popup was closed before completing."
+          : err instanceof Error
+            ? err.message
+            : String(err || "Google sign-in failed.");
       setAuthError(msg);
       throw err;
     } finally {
@@ -411,33 +477,36 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const saveStudioNote = useCallback(
     async (note: {
       title: string;
-      category: StudioNoteItem['category'];
+      category: StudioNoteItem["category"];
       prompt: string;
       summary: string;
       model: string;
     }) => {
       if (!firebaseUser) {
-        throw new Error('Sign in with Google to save notes to Firestore.');
+        throw new Error("Sign in with Google to save notes to Firestore.");
       }
       await ensureUserDocuments(firebaseUser);
       const noteId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const path = `users/${firebaseUser.uid}/studioNotes/${noteId}`;
       try {
-        await setDoc(doc(firestoreDb, 'users', firebaseUser.uid, 'studioNotes', noteId), {
-          uid: firebaseUser.uid,
-          title: note.title.trim().slice(0, 140) || 'Kitchen Design Note',
-          category: note.category,
-          prompt: note.prompt.trim().slice(0, 2000) || 'Prompt',
-          summary: note.summary.trim().slice(0, 4000),
-          model: note.model.trim().slice(0, 64) || 'gemini-4-hydrogen',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(
+          doc(firestoreDb, "users", firebaseUser.uid, "studioNotes", noteId),
+          {
+            uid: firebaseUser.uid,
+            title: note.title.trim().slice(0, 140) || "Kitchen Design Note",
+            category: note.category,
+            prompt: note.prompt.trim().slice(0, 2000) || "Prompt",
+            summary: note.summary.trim().slice(0, 4000),
+            model: note.model.trim().slice(0, 64) || "gemini-4-hydrogen",
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [firebaseUser]
+    [firebaseUser],
   );
 
   const deleteStudioNote = useCallback(
@@ -445,12 +514,14 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (!firebaseUser) return;
       const path = `users/${firebaseUser.uid}/studioNotes/${noteId}`;
       try {
-        await deleteDoc(doc(firestoreDb, 'users', firebaseUser.uid, 'studioNotes', noteId));
+        await deleteDoc(
+          doc(firestoreDb, "users", firebaseUser.uid, "studioNotes", noteId),
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [firebaseUser]
+    [firebaseUser],
   );
 
   const saveSqlBlueprint = useCallback(
@@ -462,24 +533,24 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }): Promise<SqlBlueprintItem> => {
       const token = await getIdToken();
       if (!token) {
-        throw new Error('Sign in with Google to save project blueprints.');
+        throw new Error("Sign in with Google to save project blueprints.");
       }
-      const res = await fetch('/api/sql/blueprints', {
-        method: 'POST',
+      const res = await fetch("/api/sql/blueprints", {
+        method: "POST",
         headers: {
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Could not save blueprint.');
+        throw new Error(data.error || "Could not save blueprint.");
       }
       await refreshSqlBlueprints();
       return data.blueprint;
     },
-    [getIdToken, refreshSqlBlueprints]
+    [getIdToken, refreshSqlBlueprints],
   );
 
   const deleteSqlBlueprint = useCallback(
@@ -487,14 +558,14 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const token = await getIdToken();
       if (!token) return;
       const res = await fetch(`/api/sql/blueprints/${id}`, {
-        method: 'DELETE',
+        method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         setSqlBlueprints((prev) => prev.filter((item) => item.id !== id));
       }
     },
-    [getIdToken]
+    [getIdToken],
   );
 
   return (
@@ -524,7 +595,15 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 export function useFirebaseAuth(): FirebaseAuthContextValue {
   const ctx = useContext(FirebaseAuthContext);
   if (!ctx) {
-    throw new Error('useFirebaseAuth must be used inside FirebaseAuthProvider');
+    throw new Error("useFirebaseAuth must be used inside FirebaseAuthProvider");
   }
   return ctx;
+}
+
+/**
+ * Returns the live provider value (or null outside the provider) — used by the lazy
+ * wrapper to publish the real Firebase state into the shared context.
+ */
+export function useFirebaseAuthValueOrNull(): FirebaseAuthContextValue | null {
+  return useContext(FirebaseAuthContext);
 }

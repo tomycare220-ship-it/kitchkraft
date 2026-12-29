@@ -1,6 +1,20 @@
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { Product, WebsiteSettings } from '../types';
+
+// jsPDF + jspdf-autotable are ~350 KB and only needed when a customer actually
+// downloads a spec sheet — loaded on demand so they are never in the initial bundle.
+async function loadPdfLibs(): Promise<{
+  jsPDF: typeof import('jspdf').default;
+  autoTable: typeof import('jspdf-autotable').default;
+}> {
+  const [jspdfMod, autoTableMod] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return {
+    jsPDF: jspdfMod.default,
+    autoTable: autoTableMod.default,
+  };
+}
 
 const NAVY_RGB: [number, number, number] = [11, 45, 92]; // #0B2D5C
 const EMERALD_RGB: [number, number, number] = [7, 131, 75]; // #07834B
@@ -131,6 +145,7 @@ export async function downloadProductSpecSheetPdf(
     settings?: Partial<WebsiteSettings>;
   }
 ): Promise<string> {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();

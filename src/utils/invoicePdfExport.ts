@@ -1,5 +1,14 @@
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+// jsPDF + jspdf-autotable (~350 KB) are loaded on demand only when an invoice PDF is exported.
+async function loadPdfLibs(): Promise<{
+  jsPDF: typeof import('jspdf').default;
+  autoTable: typeof import('jspdf-autotable').default;
+}> {
+  const [jspdfMod, autoTableMod] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return { jsPDF: jspdfMod.default, autoTable: autoTableMod.default };
+}
 import {
   DocumentStudioConfig,
   Invoice,
@@ -180,6 +189,7 @@ export async function downloadInvoicePdf(params: {
       : Promise.resolve(null),
   ]);
 
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth(); // 210
   const pageHeight = doc.internal.pageSize.getHeight(); // 297

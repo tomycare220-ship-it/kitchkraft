@@ -3,7 +3,7 @@ import { X, ArrowRight, Heart, GitCompare, Lock, ShoppingCart } from 'lucide-rea
 import { UserSession } from '../../types';
 import { api } from '../../utils/api';
 import { getAuthErrorMessage } from '../../utils/authErrors';
-import { useFirebaseAuth } from '../../context/FirebaseAuthContext';
+import { useFirebaseAuth, requestFirebaseLoadNow } from '../../context/LazyFirebaseAuthProvider';
 import { Logo } from '../brand/Logo';
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className }) => (
@@ -50,6 +50,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const { signInWithGoogle, authError } = useFirebaseAuth();
   const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+
+  // Opening the sign-in dialog starts loading the Firebase SDK immediately so the
+  // Google button works without waiting for the idle-time load.
+  React.useEffect(() => {
+    if (isOpen) requestFirebaseLoadNow();
+  }, [isOpen]);
   const isBusy = isSubmitting || isGoogleSigningIn;
   // Surface errors from the Firebase redirect fallback (e.g. session exchange failure
   // after returning from Google) inside the modal so the user sees what went wrong.

@@ -419,6 +419,8 @@ export const WelcomePopupModal: React.FC<WelcomePopupModalProps> = ({
                     <img
                       src={selectedImage.url}
                       alt={currentSlide.mainHeading}
+                      decoding="async"
+                      loading="lazy"
                       onError={() =>
                         setFailedImages((prev) => ({ ...prev, [imageKey]: true }))
                       }
