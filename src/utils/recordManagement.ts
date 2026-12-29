@@ -326,20 +326,11 @@ export function evaluateDeletePolicy(
   }
 
   if (entityType === 'order') {
-    if (hasBlockingLinks) {
-      return {
-        entityType,
-        entityId,
-        recordLabel,
-        links,
-        totalLinkedCount,
-        recommendedAction: 'cancel',
-        allowPermanentDelete: false,
-        requireReason: true,
-        policyExplanation:
-          'This sales order is linked to a GST Invoice and cannot be permanently deleted to preserve statutory billing records. Cancel the order with a reason instead.',
-      };
-    }
+    // SUPER_ADMIN may permanently delete ANY sales order (any status / payment state),
+    // including ones linked to a GST invoice — the server-side db.deleteAdminOrder
+    // removes/cleans the dependent invoice, payment, challan and ledger records in the
+    // same atomic operation. Other roles are still blocked by the API for invoice-linked
+    // orders (the guard lives in db.deleteAdminOrder).
     return {
       entityType,
       entityId,
@@ -348,9 +339,10 @@ export function evaluateDeletePolicy(
       totalLinkedCount,
       recommendedAction: 'delete',
       allowPermanentDelete: true,
-      requireReason: false,
-      policyExplanation:
-        'This sales order has no linked GST Invoice and can be permanently deleted with an audit trail. Prefer Cancel to keep a cancellation record, or Delete to remove it from the database entirely.',
+      requireReason: hasBlockingLinks,
+      policyExplanation: hasBlockingLinks
+        ? 'This sales order has linked GST Invoice record(s). SUPER_ADMIN permanent delete will remove the order together with its linked invoice, payment, challan and ledger records. This cannot be undone.'
+        : 'This sales order can be permanently deleted from the database together with its dependent records (items, timeline, email logs). This cannot be undone.',
     };
   }
 

@@ -124,44 +124,49 @@ export const WelcomePopupModal: React.FC<WelcomePopupModalProps> = ({
     setIsOpen(false);
   }, [previewOverride]);
 
-  // Automatic display trigger for live storefront visitors
+  // NO auto-open on page load. The announcement popup used to auto-display
+  // (once_per_session etc.) which blocked the hero first paint. Per the instant
+  // first-paint policy, it now opens ONLY when explicitly requested:
+  //   • the Super Admin preview (?previewWelcomePopup=1) or Admin preview mode, or
+  //   • a manual "Replay" trigger event from the footer/button.
   useEffect(() => {
     if (isPreview) return;
     if (!settings || slides.length === 0) {
       setIsOpen(false);
       return;
     }
-    if (dismissedInMountRef.current) return;
 
     const searchParams =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const forceShow = searchParams?.get('previewWelcomePopup') === '1';
-
-    const storage = createBrowserPopupStorage();
-    const eligible = shouldShowWelcomePopupForVisitor({
-      settings,
-      activeSlidesCount: slides.length,
-      activeView,
-      isMobileViewport,
-      storage,
-      nowMs: Date.now(),
-      forceShow,
-    });
-
-    if (!eligible) {
+    const explicitPreview = searchParams?.get('previewWelcomePopup') === '1';
+    // Respect an explicit manual open requested by the user (Replay button event).
+    let manualOpen = false;
+    try {
+      manualOpen = sessionStorage.getItem('kk_welcome_popup_manual_open') === '1';
+      if (manualOpen) sessionStorage.removeItem('kk_welcome_popup_manual_open');
+    } catch {
+      manualOpen = false;
+    }
+    if (!explicitPreview && !manualOpen) {
       setIsOpen(false);
       return;
     }
 
-    const delayMs = forceShow ? 150 : Math.max(0, Number(settings.displayDelayMs || 0));
-    const timer = window.setTimeout(() => {
-      if (!dismissedInMountRef.current) {
-        setIsOpen(true);
-      }
-    }, delayMs);
-
+    const timer = window.setTimeout(() => setIsOpen(true), explicitPreview ? 150 : 0);
     return () => window.clearTimeout(timer);
   }, [isPreview, settings, slides.length, activeView, isMobileViewport]);
+
+  // Manual open only: the "Announcement" button in the footer dispatches this event.
+  // This is the ONLY way the popup opens outside an explicit preview URL.
+  useEffect(() => {
+    if (isPreview || !settings || slides.length === 0) return;
+    const onOpen = () => {
+      dismissedInMountRef.current = false;
+      setIsOpen(true);
+    };
+    window.addEventListener('kk-open-welcome-popup', onOpen);
+    return () => window.removeEventListener('kk-open-welcome-popup', onOpen);
+  }, [isPreview, settings, slides.length]);
 
   // Optional auto-close timer
   useEffect(() => {

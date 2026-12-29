@@ -4710,7 +4710,14 @@ export const api = {
   async deleteAdminOrder(
     id: string,
     reason?: string
-  ): Promise<{ deletedId: string; orderNumber: string }> {
+  ): Promise<{
+    deletedId: string;
+    orderNumber: string;
+    removedInvoices?: number;
+    removedPaymentTransactions?: number;
+    removedChallans?: number;
+    removedPaymentEntries?: number;
+  }> {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : '';
     const res = await fetch(`/api/orders/${encodeURIComponent(id)}${query}`, {
       method: 'DELETE',
@@ -4718,6 +4725,25 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to delete order');
+    return data;
+  },
+
+  async bulkDeleteAdminOrders(
+    orderIds: string[],
+    reason?: string
+  ): Promise<{
+    success: boolean;
+    deletedCount: number;
+    deleted: string[];
+    failed: Array<{ id: string; error: string }>;
+  }> {
+    const res = await fetch('/api/orders/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ orderIds, reason: reason || undefined }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Bulk delete failed');
     return data;
   },
 

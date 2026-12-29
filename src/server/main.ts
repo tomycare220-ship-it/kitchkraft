@@ -3350,19 +3350,70 @@ app.post('/api/orders/:id/cancel', requirePermission('orders.manage'), async (re
   }
 });
 
+// Permanently delete a sales order (hard delete).
+// SUPER_ADMIN may delete ANY order in ANY status (Pending Payment, Payment Submitted,
+// Confirmed, Processing, Dispatched, Delivered, Cancelled, Failed…) — dependent records
+// (invoices, payment txns, challans, ledger entries) are removed/detached in the same
+// atomic db mutation. Other staff (orders.manage) can only delete orders with no linked
+// GST invoice (the invoice guard is enforced inside db.deleteAdminOrder).
 app.delete('/api/orders/:id', requirePermission('orders.manage'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const reason = String(req.query.reason || req.body?.reason || '');
+    const isSuperAdmin = session?.role === 'super_admin' || session?.role === 'admin';
     const result = await db.deleteAdminOrder(
       req.params.id,
       reason,
       session?.name || 'Sales Manager',
-      session?.role || 'sales_manager'
+      isSuperAdmin ? 'super_admin' : session?.role || 'sales_manager'
     );
+    broadcastAdminRealtime('catalogue:updated', session?.name || 'Super Admin', {
+      entityId: req.params.id,
+      entityLabel: result.orderNumber,
+      action: 'order_deleted',
+    });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Bulk permanent delete (SUPER_ADMIN only) — used by the Sales Orders "Delete Selected" /
+// "Delete Duplicate" helper. Accepts up to 200 order ids; runs the same per-order hard
+// delete + dependent cleanup; never throws on one bad id (returns per-id results).
+app.post('/api/orders/bulk-delete', requirePermission('orders.manage'), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const isSuperAdmin = session?.role === 'super_admin' || session?.role === 'admin';
+    if (!isSuperAdmin) {
+      res.status(403).json({ error: 'Only Super Admin can bulk-delete sales orders.' });
+      return;
+    }
+    const rawIds: unknown[] = Array.isArray(req.body?.orderIds) ? (req.body.orderIds as unknown[]) : [];
+    const ids: string[] = Array.from(
+      new Set(rawIds.map((x) => String(x || '').trim()).filter((s) => s.length > 0))
+    ).slice(0, 200);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'No order ids provided.' });
+      return;
+    }
+    const reason = String(req.body?.reason || 'Bulk delete / duplicate cleanup by Super Admin');
+    const deleted: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    for (const id of ids) {
+      try {
+        const r = await db.deleteAdminOrder(id, reason, session?.name || 'Super Admin', 'super_admin');
+        deleted.push(r.orderNumber || id);
+      } catch (e: any) {
+        failed.push({ id, error: e?.message || 'Delete failed' });
+      }
+    }
+    if (deleted.length > 0) {
+      broadcastAdminRealtime('catalogue:updated', session?.name || 'Super Admin', { action: 'orders_bulk_deleted' });
+    }
+    res.json({ success: true, deletedCount: deleted.length, deleted, failed });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Bulk delete failed.' });
   }
 });
 

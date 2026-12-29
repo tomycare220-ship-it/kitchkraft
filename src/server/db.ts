@@ -16058,22 +16058,129 @@ class PersistentDatabase {
     return order;
   }
 
+  /**
+   * Permanently (hard) delete a sales order.
+   *
+   * SUPER_ADMIN: may delete ANY order regardless of fulfillment/payment status
+   * (Pending Payment, Payment Submitted, Confirmed, Processing, Dispatched, Delivered,
+   * Cancelled, Failed…). All dependent/child records tied to that order are removed or
+   * detached in the same atomic mutation of the database so nothing throws a constraint
+   * error and the order never reappears after a restart:
+   *   • order items / embedded statusHistory / emailNotifications (inside the order row)
+   *   • GST invoice(s) linked to this order (`invoice.orderId`) + their payment-ledger
+   *     entries (paymentEntries with referenceType 'Invoice' & that invoice id/number)
+   *   • central payment transactions linked to this order (`tx.orderId` / `tx.orderNumber`)
+   *     and their refunds
+   *   • delivery challans linked to this order
+   *   • order-specific realtime/record history rows for this order id
+   * Customer accounts, products, stock and other orders are NEVER touched.
+   *
+   * Non-super-admin roles keep the existing invoice-linked guard (cancel instead).
+   */
   public async deleteAdminOrder(
     orderId: string,
     reason = '',
     actorName = 'Sales Manager',
     actorRole = 'sales_manager'
-  ): Promise<{ deletedId: string; orderNumber: string }> {
+  ): Promise<{
+    deletedId: string;
+    orderNumber: string;
+    removedInvoices: number;
+    removedPaymentTransactions: number;
+    removedChallans: number;
+    removedPaymentEntries: number;
+  }> {
     const idx = this.data.orders.findIndex((o) => o.id === orderId);
     if (idx < 0) throw new Error('Order not found.');
     const order = this.data.orders[idx];
-    const linkSummary = this.getRecordLinkSummary('order', orderId);
-    if (linkSummary && !linkSummary.allowPermanentDelete) {
-      throw new Error(
-        `Order ${order.orderNumber} is linked to GST Invoice ${order.invoiceNumber || ''} and cannot be permanently deleted. Cancel the order instead to preserve statutory billing records.`
+    const isSuperAdmin = actorRole === 'super_admin' || actorRole === 'admin';
+
+    if (!isSuperAdmin) {
+      const linkSummary = this.getRecordLinkSummary('order', orderId);
+      if (linkSummary && !linkSummary.allowPermanentDelete) {
+        throw new Error(
+          `Order ${order.orderNumber} is linked to GST Invoice ${order.invoiceNumber || ''} and cannot be permanently deleted. Cancel the order instead to preserve statutory billing records.`
+        );
+      }
+    }
+
+    // --- Dependent-record cleanup (ordered: children → parent) ---
+    const linkedInvoiceKeys = new Set<string>();
+    if (order.invoiceId) linkedInvoiceKeys.add(String(order.invoiceId));
+    if (order.invoiceNumber) linkedInvoiceKeys.add(String(order.invoiceNumber));
+
+    const invoices = this.data.invoices || [];
+    const matchingInvoices = invoices.filter((inv) => {
+      const byOrderId = inv.orderId && inv.orderId === order.id;
+      const byOrderNumber = (inv as any).orderNumber && (inv as any).orderNumber === order.orderNumber;
+      const byKey =
+        (order.invoiceId && inv.id === order.invoiceId) ||
+        (order.invoiceNumber && inv.invoiceNumber === order.invoiceNumber);
+      return Boolean(byOrderId || byOrderNumber || byKey);
+    });
+    matchingInvoices.forEach((inv) => {
+      linkedInvoiceKeys.add(String(inv.id));
+      linkedInvoiceKeys.add(String(inv.invoiceNumber));
+    });
+
+    // Payment-ledger entries pointing at a deleted invoice
+    const paymentEntries = this.data.paymentEntries || [];
+    const removedPaymentEntries = paymentEntries.filter(
+      (pe) =>
+        (pe.referenceType === 'Invoice' &&
+          (linkedInvoiceKeys.has(String(pe.referenceId || '')) || linkedInvoiceKeys.has(String(pe.referenceNumber || '')))) ||
+        (pe.referenceType === 'Order' &&
+          (String(pe.referenceId || '') === order.id || String(pe.referenceNumber || '') === order.orderNumber))
+    );
+    if (removedPaymentEntries.length > 0) {
+      const ids = new Set(removedPaymentEntries.map((pe) => pe.id));
+      this.data.paymentEntries = paymentEntries.filter((pe) => !ids.has(pe.id));
+    }
+
+    // Central payment transactions (and their refunds) for this order
+    const txs = this.data.centralPaymentTransactions || [];
+    const matchingTxs = txs.filter((tx) => {
+      const byOrder = (tx.orderId && tx.orderId === order.id) || (tx.orderNumber && tx.orderNumber === order.orderNumber);
+      const byInvoice = tx.invoiceId && linkedInvoiceKeys.has(String(tx.invoiceId));
+      return Boolean(byOrder || byInvoice);
+    });
+    if (matchingTxs.length > 0) {
+      const txIds = new Set(matchingTxs.map((tx) => tx.id));
+      const txNumbers = new Set(matchingTxs.map((tx) => tx.transactionId));
+      this.data.centralPaymentTransactions = txs.filter((tx) => !txIds.has(tx.id));
+      const refunds = this.data.centralPaymentRefunds || [];
+      this.data.centralPaymentRefunds = refunds.filter(
+        (r) => !txIds.has(r.internalTransactionId) && !txNumbers.has(r.transactionId)
       );
     }
+
+    // Delivery challans linked to this order
+    const challans = this.data.deliveryChallans || [];
+    const matchingChallans = challans.filter(
+      (c) =>
+        (c.orderId && c.orderId === order.id) ||
+        ((c as any).referenceOrderNo && (c as any).referenceOrderNo === order.orderNumber)
+    );
+
+    // Remove the order row (items/statusHistory/emailNotifications are embedded in it)
     this.data.orders.splice(idx, 1);
+
+    if (matchingInvoices.length > 0) {
+      const invIds = new Set(matchingInvoices.map((i) => i.id));
+      this.data.invoices = (this.data.invoices || []).filter((i) => !invIds.has(i.id));
+    }
+    if (matchingChallans.length > 0) {
+      const chIds = new Set(matchingChallans.map((c) => c.id));
+      this.data.deliveryChallans = (this.data.deliveryChallans || []).filter((c) => !chIds.has(c.id));
+    }
+
+    // Order-scoped record history entries (keep the deletion summary we add below)
+    if (Array.isArray(this.data.recordHistory)) {
+      this.data.recordHistory = this.data.recordHistory.filter(
+        (h: any) => !(h.entityId === order.id && (h.entityType === 'order' || h.entityType === 'invoice'))
+      );
+    }
+
     this.recordEntityHistory({
       entityType: 'order',
       entityId: order.id,
@@ -16082,7 +16189,9 @@ class PersistentDatabase {
       actorName,
       actorRole,
       reason: reason.trim() || undefined,
-      summary: `Permanently deleted sales order ${order.orderNumber} (${order.customer.fullName})`,
+      summary: isSuperAdmin
+        ? `SUPER_ADMIN permanently deleted sales order ${order.orderNumber} (${order.customer?.fullName || 'customer'}). Removed ${matchingInvoices.length} invoice(s), ${matchingTxs.length} payment transaction(s), ${matchingChallans.length} challan(s), ${removedPaymentEntries.length} ledger entr${removedPaymentEntries.length === 1 ? 'y' : 'ies'}.`
+        : `Permanently deleted sales order ${order.orderNumber} (${order.customer?.fullName || 'customer'})`,
       changes: [],
     });
     await this.addAuditLog(
@@ -16091,10 +16200,17 @@ class PersistentDatabase {
       'ORDER_DELETED',
       'Order',
       order.id,
-      `Deleted sales order ${order.orderNumber}${reason.trim() ? ` — Reason: ${reason.trim()}` : ''}`
+      `Deleted sales order ${order.orderNumber} [status: ${order.orderStatus}, payment: ${order.paymentStatus}]${reason.trim() ? ` — Reason: ${reason.trim()}` : ''}`
     );
     await this.persist();
-    return { deletedId: order.id, orderNumber: order.orderNumber };
+    return {
+      deletedId: order.id,
+      orderNumber: order.orderNumber,
+      removedInvoices: matchingInvoices.length,
+      removedPaymentTransactions: matchingTxs.length,
+      removedChallans: matchingChallans.length,
+      removedPaymentEntries: removedPaymentEntries.length,
+    };
   }
 }
 

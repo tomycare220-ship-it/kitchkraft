@@ -422,6 +422,22 @@ export const Footer: React.FC<FooterProps> = ({
                 <span>Replay Welcome</span>
               </button>
             )}
+            <button
+              type="button"
+              data-testid="footer-show-announcement-btn"
+              onClick={() => {
+                try {
+                  window.dispatchEvent(new CustomEvent('kk-open-welcome-popup'));
+                } catch {
+                  // ignore
+                }
+              }}
+              className="text-emerald-400 hover:text-emerald-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+              title="Show latest announcement"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Announcement</span>
+            </button>
           </div>
         </div>
       </div>

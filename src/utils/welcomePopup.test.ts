@@ -136,7 +136,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
     false
   );
 
-  // Shows on first visit in session, then suppressed after dismissal
+  // Shows on first visit in session (legacy auto-open opted in), then suppressed after dismissal
   assert.equal(
     shouldShowWelcomePopupForVisitor({
       settings: DEFAULT_WELCOME_POPUP_SETTINGS,
@@ -145,6 +145,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage,
       nowMs: now,
+      allowAutoOpen: true,
     }),
     true
   );
@@ -159,6 +160,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage,
       nowMs: now + 5000,
+      allowAutoOpen: true,
     }),
     false
   );
@@ -177,6 +179,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage,
       nowMs: now + 3 * 3600 * 1000,
+      allowAutoOpen: true,
     }),
     false
   );
@@ -188,6 +191,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage,
       nowMs: now + 7 * 3600 * 1000,
+      allowAutoOpen: true,
     }),
     true
   );
@@ -208,6 +212,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage: freshStorage,
       nowMs: now,
+      allowAutoOpen: true,
     }),
     false
   );
@@ -219,6 +224,7 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: true,
       storage: freshStorage,
       nowMs: now,
+      allowAutoOpen: true,
     }),
     false
   );
@@ -230,6 +236,37 @@ test('shouldShowWelcomePopupForVisitor enforces once_per_session, first_visit, i
       isMobileViewport: false,
       storage: freshStorage,
       nowMs: now,
+      allowAutoOpen: true,
+    }),
+    true
+  );
+});
+
+test('instant first-paint policy: the welcome popup never auto-opens without an explicit trigger', () => {
+  const now = Date.parse('2026-06-15T12:00:00.000Z');
+  const storage = createMemoryStorage();
+  // Default (no allowAutoOpen) → false even with every condition satisfied.
+  assert.equal(
+    shouldShowWelcomePopupForVisitor({
+      settings: DEFAULT_WELCOME_POPUP_SETTINGS,
+      activeSlidesCount: 3,
+      activeView: 'home',
+      isMobileViewport: false,
+      storage,
+      nowMs: now,
+    }),
+    false
+  );
+  // Explicit force (preview / manual) still opens it.
+  assert.equal(
+    shouldShowWelcomePopupForVisitor({
+      settings: DEFAULT_WELCOME_POPUP_SETTINGS,
+      activeSlidesCount: 3,
+      activeView: 'home',
+      isMobileViewport: false,
+      storage,
+      nowMs: now,
+      forceShow: true,
     }),
     true
   );

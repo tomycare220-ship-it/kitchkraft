@@ -51,6 +51,10 @@ export const POPUP_POSTER_GUIDELINES = {
 } as const;
 
 export const DEFAULT_WELCOME_POPUP_SETTINGS: WelcomePopupSettings = {
+  // NOTE: `enabled` is the Super Admin campaign switch, not the auto-open trigger.
+  // Auto-open on page load is disabled globally (see shouldShowWelcomePopupForVisitor:
+  // opts.allowAutoOpen defaults to false) so the hero paints immediately. Use the
+  // footer "Announcement" button or ?previewWelcomePopup=1 to open it manually.
   enabled: true,
   autoplay: true,
   imageAnimationEnabled: true,
@@ -360,6 +364,13 @@ export function shouldShowWelcomePopupForVisitor(params: {
   storage: VisitorStorageAdapter;
   nowMs?: number;
   forceShow?: boolean;
+  /**
+   * Global instant-first-paint policy: the announcement popup must NOT auto-open on
+   * page load. It only opens from an explicit user action (footer Announcement button,
+   * "Replay", or ?previewWelcomePopup=1). Callers that want the legacy auto-open can
+   * pass allowAutoOpen: true.
+   */
+  allowAutoOpen?: boolean;
 }): boolean {
   const {
     settings,
@@ -369,10 +380,12 @@ export function shouldShowWelcomePopupForVisitor(params: {
     storage,
     nowMs = Date.now(),
     forceShow = false,
+    allowAutoOpen = false,
   } = params;
 
   if (activeSlidesCount <= 0) return false;
   if (forceShow) return true;
+  if (!allowAutoOpen) return false;
   if (!settings.enabled) return false;
   if (!isWithinDateWindow(settings.campaignStartDate, settings.campaignEndDate, nowMs)) {
     return false;

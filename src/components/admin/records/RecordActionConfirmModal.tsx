@@ -204,6 +204,30 @@ export const RecordActionConfirmModal: React.FC<RecordActionConfirmModalProps> =
             </div>
           ) : (
             <>
+              {/* Permanent-delete warning (shown when the chosen action is a hard delete) */}
+              {selectedAction === 'delete' && (
+                <div
+                  role="alert"
+                  data-testid="order-delete-permanent-warning"
+                  className="p-3.5 rounded-xl bg-red-50 border border-red-300 text-red-800 leading-relaxed space-y-1"
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>This deletion is PERMANENT and cannot be undone.</span>
+                  </div>
+                  <p className="text-[11px]">
+                    Record ID: <strong className="font-mono">{summary?.recordLabel || recordLabel || entityId}</strong>
+                    {entityId && summary?.recordLabel ? (
+                      <> &nbsp;•&nbsp; Internal ID: <span className="font-mono">{entityId}</span></>
+                    ) : null}
+                  </p>
+                  <p className="text-[11px]">
+                    The record and its linked child records (order items, invoice, payment records,
+                    challans, timeline and email logs) will be removed from the database.
+                  </p>
+                </div>
+              )}
+
               {/* Policy Explanation */}
               {summary?.policyExplanation && (
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">

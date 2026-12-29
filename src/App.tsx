@@ -434,12 +434,14 @@ export default function App() {
               path === '/staff-portal' ||
               viewParam === 'staff-portal' ||
               path.startsWith('/verify-invoice/');
-            // Respect pre-existing visitors: the cinematic welcome only plays when the admin
-            // configured a frequency that allows it (once_per_session by default), never on
-            // every internal navigation, and never on admin/staff/verify routes.
-            if (!isDirectAdminOrStaff && shouldShowChefWelcomeIntro(resolvedWelcomeCfg)) {
-              setIsChefWelcomeOpen(true);
-            }
+            // Instant first paint: the full-screen cinematic welcome intro must NEVER
+            // auto-open on page load (it blocks the hero behind a fixed inset-0 z-[130]
+            // overlay). It now opens ONLY from the explicit "Replay Welcome" button
+            // (Footer) — no localStorage/sessionStorage auto-trigger.
+            void isDirectAdminOrStaff;
+            void shouldShowChefWelcomeIntro;
+            void resolvedWelcomeCfg;
+            setIsChefWelcomeOpen(false);
           }
         );
       } catch (err) {

@@ -42,9 +42,10 @@ interface OrderManagementPanelProps {
   invoices: Invoice[];
   canManageOrders: boolean;
   canManageInvoices: boolean;
+  isSuperAdmin?: boolean;
   adminName: string;
   onOrderUpdated: (updatedOrder: Order) => void;
-  onOrderDeleted?: (deletedOrderId: string) => void;
+  onOrderDeleted?: (deletedOrderId: string, deletedIds?: string[]) => void;
   onOpenInvoice: (invoice: Invoice) => void;
   onShowBanner: (message: string, type?: 'success' | 'error') => void;
 }
@@ -89,6 +90,7 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
   invoices,
   canManageOrders,
   canManageInvoices,
+  isSuperAdmin = false,
   adminName,
   onOrderUpdated,
   onOrderDeleted,
@@ -138,6 +140,13 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
   const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
   const [deleteTargetOrder, setDeleteTargetOrder] = useState<Order | null>(null);
   const [historyOrder, setHistoryOrder] = useState<Order | null>(null);
+
+  // Bulk delete (SUPER_ADMIN) — checkbox selection + "Delete Duplicates" helper.
+  const [selectedOrderIds, setSelectedOrderIds] = useState<Record<string, boolean>>({});
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkConfirmIds, setBulkConfirmIds] = useState<Order[]>([]);
+  const [bulkConfirmLabel, setBulkConfirmLabel] = useState('');
 
   // Timeline & Email Log Drawer State
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
@@ -298,22 +307,90 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
 
   const handleConfirmDeleteOrder = async (action: ConfirmRecordActionType, reason: string) => {
     if (!deleteTargetOrder) return;
-    if (action !== 'delete') {
-      // Policy blocks hard delete when linked to an invoice — fall back to controlled cancel.
-      const updated = await api.cancelAdminOrder(
-        deleteTargetOrder.id,
-        reason || 'Order cancelled instead of deletion'
-      );
-      onOrderUpdated(updated);
-      onShowBanner(
-        `Order #${updated.orderNumber} could not be permanently deleted (linked to an invoice) and was cancelled instead.`,
-        'success'
-      );
+    // SUPER_ADMIN: always a permanent hard delete regardless of status or linked invoice.
+    // Other staff: the server enforces the invoice-linked guard (throws a clear error).
+    if (action !== 'delete' && !isSuperAdmin) {
+      await api.cancelAdminOrder(deleteTargetOrder.id, reason || 'Order cancelled instead of deletion');
+      onShowBanner('Order cancelled (non-super-admin cannot permanently delete invoice-linked orders).', 'success');
       return;
     }
     const result = await api.deleteAdminOrder(deleteTargetOrder.id, reason);
     onOrderDeleted?.(result.deletedId);
-    onShowBanner(`Order #${result.orderNumber} permanently deleted.`, 'success');
+    setSelectedOrderIds((prev) => {
+      if (!prev[deleteTargetOrder.id]) return prev;
+      const next = { ...prev };
+      delete next[deleteTargetOrder.id];
+      return next;
+    });
+    const extraMsg =
+      (result as any).removedInvoices || (result as any).removedPaymentTransactions
+        ? ` (cleaned ${(result as any).removedInvoices || 0} invoice, ${(result as any).removedPaymentTransactions || 0} payment record${(result as any).removedPaymentTransactions === 1 ? '' : 's'}).`
+        : '.';
+    onShowBanner(`Order #${result.orderNumber} permanently deleted${extraMsg}`, 'success');
+  };
+
+  // ---- Bulk delete / duplicate cleanup helpers (SUPER_ADMIN only) ----
+  const selectedOrders = useMemo(
+    () => orders.filter((o) => selectedOrderIds[o.id]),
+    [orders, selectedOrderIds]
+  );
+
+  const toggleSelectOrder = (orderId: string) => {
+    setSelectedOrderIds((prev) => {
+      const next = { ...prev };
+      if (next[orderId]) delete next[orderId];
+      else next[orderId] = true;
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedOrderIds({});
+
+  /** Finds groups of orders with the same customer email/phone AND same payable amount — likely duplicates/test orders. */
+  const detectDuplicateOrders = (): Order[] => {
+    const groups = new Map<string, Order[]>();
+    for (const o of orders) {
+      const key = `${(o.customer?.email || '').toLowerCase()}|${(o.customer?.phone || '').replace(/\D/g, '')}|${Math.round(Number(o.netPayable) || 0)}`;
+      const arr = groups.get(key) || [];
+      arr.push(o);
+      groups.set(key, arr);
+    }
+    const dupeIds = new Set<string>();
+    for (const arr of groups.values()) {
+      if (arr.length < 2) continue;
+      // Keep the oldest order in each duplicate group, flag the rest for deletion.
+      const sorted = [...arr].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      sorted.slice(1).forEach((o) => dupeIds.add(o.id));
+    }
+    return orders.filter((o) => dupeIds.has(o.id));
+  };
+
+  const openBulkDeleteConfirm = (list: Order[], label: string) => {
+    if (!isSuperAdmin || list.length === 0) return;
+    setBulkConfirmIds(list);
+    setBulkConfirmLabel(label);
+    setBulkConfirmOpen(true);
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!isSuperAdmin || bulkConfirmIds.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      const ids = bulkConfirmIds.map((o) => o.id);
+      const res = await api.bulkDeleteAdminOrders(ids, 'Bulk delete / duplicate cleanup by Super Admin');
+      clearSelection();
+      setBulkConfirmOpen(false);
+      setBulkConfirmIds([]);
+      onOrderDeleted?.(ids[0] || '', ids);
+      onShowBanner(
+        `Permanently deleted ${res.deletedCount} order${res.deletedCount === 1 ? '' : 's'}${res.failed?.length ? ` (${res.failed.length} failed)` : ''}.`,
+        res.deletedCount > 0 ? 'success' : 'error'
+      );
+    } catch (err: any) {
+      onShowBanner(err?.message || 'Bulk delete failed.', 'error');
+    } finally {
+      setBulkDeleting(false);
+    }
   };
 
   const handleSelectTargetStatus = (next: OrderStatus) => {
@@ -486,15 +563,84 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
 
       {/* Orders Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex justify-between items-center">
+        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap justify-between items-center gap-2">
           <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wide">
             Commercial Orders ({ordersPage.totalCount} of {orders.length})
           </h3>
+          {isSuperAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedOrders.length > 0 && (
+                <>
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    {selectedOrders.length} selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openBulkDeleteConfirm(selectedOrders, 'Delete Selected Orders')}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Delete Selected ({selectedOrders.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                data-testid="orders-delete-duplicates-btn"
+                onClick={() => {
+                  const dupes = detectDuplicateOrders();
+                  if (dupes.length === 0) {
+                    onShowBanner('No duplicate orders detected (same customer + same payable amount).', 'success');
+                    return;
+                  }
+                  openBulkDeleteConfirm(dupes, 'Delete Duplicate Orders');
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold cursor-pointer"
+                title="Select repeated orders (same customer & amount) and delete the newer duplicates"
+              >
+                Delete Duplicates
+              </button>
+            </div>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px]">
               <tr>
+                {isSuperAdmin && (
+                  <th className="py-3 px-3 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all orders on this page"
+                      checked={
+                        ordersPage.items.length > 0 && ordersPage.items.every((o) => selectedOrderIds[o.id])
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedOrderIds((prev) => {
+                            const next = { ...prev };
+                            ordersPage.items.forEach((o) => { next[o.id] = true; });
+                            return next;
+                          });
+                        } else {
+                          setSelectedOrderIds((prev) => {
+                            const next = { ...prev };
+                            ordersPage.items.forEach((o) => { delete next[o.id]; });
+                            return next;
+                          });
+                        }
+                      }}
+                      className="cursor-pointer"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4">Order #</th>
                 <th className="py-3 px-4">Customer &amp; Site</th>
                 <th className="py-3 px-4 text-right">Payable</th>
@@ -507,7 +653,7 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
             <tbody className="divide-y divide-slate-100">
               {ordersPage.items.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400 text-xs">
+                  <td colSpan={isSuperAdmin ? 8 : 7} className="py-10 text-center text-slate-400 text-xs">
                     No commercial orders match the selected filter.
                   </td>
                 </tr>
@@ -524,6 +670,18 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
 
                   return (
                     <tr key={ord.id} className="hover:bg-slate-50/70 transition-colors">
+                      {isSuperAdmin && (
+                        <td className="py-3.5 px-3 align-top">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select order ${ord.orderNumber}`}
+                            data-testid={`order-select-${ord.id}`}
+                            checked={Boolean(selectedOrderIds[ord.id])}
+                            onChange={() => toggleSelectOrder(ord.id)}
+                            className="cursor-pointer"
+                          />
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 align-top">
                         <div className="font-mono font-bold text-slate-900">{ord.orderNumber}</div>
                         <div className="text-[10px] text-slate-500 font-mono mt-0.5">
@@ -1085,14 +1243,31 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                   {detailOrder.netPayable.toLocaleString('en-IN')}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDetailOrderId(null)}
-                aria-label="Close timeline"
-                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canManageOrders && (
+                  <button
+                    type="button"
+                    data-testid="order-detail-delete-btn"
+                    onClick={() => {
+                      setDetailOrderId(null);
+                      setDeleteTargetOrder(detailOrder);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    title="Permanently delete this order"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Order</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDetailOrderId(null)}
+                  aria-label="Close timeline"
+                  className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 space-y-6">
@@ -1275,10 +1450,74 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
         onClose={() => setDeleteTargetOrder(null)}
         entityType="order"
         entityId={deleteTargetOrder?.id || ''}
-        recordLabel={deleteTargetOrder?.orderNumber || ''}
-        preferredMode="delete"
+        recordLabel={
+          deleteTargetOrder
+            ? `${deleteTargetOrder.orderNumber} — ${deleteTargetOrder.customer?.fullName || deleteTargetOrder.customer?.email || ''}`
+            : ''
+        }
+        preferredMode={isSuperAdmin ? 'delete' : 'auto'}
         onConfirm={handleConfirmDeleteOrder}
       />
+
+      {/* Bulk permanent delete confirmation (SUPER_ADMIN) */}
+      {bulkConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-order-delete-title"
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden text-xs">
+            <div className="px-5 py-4 bg-red-50 border-b border-red-200 flex items-start justify-between gap-3">
+              <div>
+                <h3 id="bulk-order-delete-title" className="text-sm font-bold text-red-900">
+                  {bulkConfirmLabel} — Permanent Deletion
+                </h3>
+                <p className="text-[11px] text-red-800 mt-0.5">
+                  This permanently deletes the orders AND their linked invoices, payment records,
+                  challans and ledger entries from the database. This cannot be undone.
+                </p>
+              </div>
+              <button type="button" onClick={() => setBulkConfirmOpen(false)} className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer" aria-label="Cancel">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 max-h-[50vh] overflow-y-auto">
+              <p className="font-bold text-slate-700">{bulkConfirmIds.length} order(s) will be deleted:</p>
+              <ul className="space-y-1.5 text-[11px]">
+                {bulkConfirmIds.map((o) => (
+                  <li key={o.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+                    <span className="font-mono font-bold text-slate-900">{o.orderNumber}</span>
+                    <span className="text-slate-600 truncate">{o.customer?.fullName || o.customer?.email || '—'}</span>
+                    <span className="font-mono text-slate-700">₹{Number(o.netPayable || 0).toLocaleString('en-IN')}</span>
+                    <span className="text-[10px] font-semibold uppercase text-slate-500">{o.orderStatus}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkConfirmOpen(false)}
+                className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="bulk-delete-confirm-btn"
+                disabled={bulkDeleting}
+                onClick={() => void handleConfirmBulkDelete()}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {bulkDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>{bulkDeleting ? 'Deleting...' : `Delete ${bulkConfirmIds.length} Permanently`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Order Record Field Diff Audit History Drawer */}
       <RecordHistoryDrawer

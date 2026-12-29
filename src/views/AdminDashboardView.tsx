@@ -2820,12 +2820,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               invoices={invoices}
               canManageOrders={can('orders.manage')}
               canManageInvoices={can('invoices.manage')}
+              isSuperAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
               adminName={currentUser.name}
               onOrderUpdated={(updatedOrder) => {
                 setOrders((prev) => upsertOrderInList(prev, updatedOrder));
               }}
-              onOrderDeleted={(deletedOrderId) => {
-                setOrders((prev) => prev.filter((o) => o.id !== deletedOrderId));
+              onOrderDeleted={(deletedOrderId, allTrashed) => {
+                // Remove from the local list immediately so tab counters update at once,
+                // then refresh server-authoritative orders (and invoices/payments so the
+                // dependent-record cleanup is reflected across the whole dashboard).
+                if (allTrashed && Array.isArray(deletedOrderId as any)) {
+                  const ids = new Set(deletedOrderId as unknown as string[]);
+                  setOrders((prev) => prev.filter((o) => !ids.has(o.id)));
+                } else {
+                  setOrders((prev) => prev.filter((o) => o.id !== deletedOrderId));
+                }
+                api.getOrders().then(setOrders).catch(() => {});
+                if (can('invoices.manage')) api.getInvoices().then(setInvoices).catch(() => {});
+                bumpPaymentSyncTick();
               }}
               onOpenInvoice={(inv) => {
                 setSelectedInvoice(inv);

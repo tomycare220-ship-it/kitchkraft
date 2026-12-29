@@ -76,22 +76,10 @@
   <body class="bg-slate-50 text-slate-900 antialiased font-['Inter',sans-serif] selection:bg-blue-600 selection:text-white">
     <div id="root"></div>
     <!--
-      Lightweight static boot splash: paints instantly from HTML/CSS (zero JS), then is
-      removed on the first React frame. It replaces the previous blocking full-screen 3D
-      loader (which had to download Three.js + build the WebGL scene before content appeared).
-      The element is purely decorative and does not block interaction once #root renders.
+      No full-screen boot splash / preloader. The hero paints immediately from the app
+      shell; removing the fixed overlay guarantees the first paint is the real page
+      content (no blocking spinner covering the viewport).
     -->
-    <style>
-      #kk-boot-splash{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#07172f 0%,#0b2d5c 45%,#07834b 100%);transition:opacity .35s ease;pointer-events:none}
-      #kk-boot-splash .kk-boot-mark{width:46px;height:46px;border-radius:50%;border:3px solid rgba(255,255,255,.18);border-top-color:#34d399;animation:kk-boot-spin .8s linear infinite}
-      #kk-boot-splash .kk-boot-label{margin-left:14px;color:#fff;font:600 13px/1.2 Inter,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;opacity:.9}
-      @keyframes kk-boot-spin{to{transform:rotate(360deg)}}
-      @media (prefers-reduced-motion:reduce){#kk-boot-splash .kk-boot-mark{animation:none;border-top-color:#34d399}}
-    </style>
-    <div id="kk-boot-splash" aria-hidden="true">
-      <span class="kk-boot-mark"></span>
-      <span class="kk-boot-label">KitchKraft</span>
-    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
