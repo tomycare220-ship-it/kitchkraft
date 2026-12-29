@@ -265,3 +265,62 @@ test('Live guard: LIVE env creds enable customer-facing Razorpay methods when al
     else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
   }
 });
+test('Live guard: DB-verified live credentials + PAYMENT_LIVE_MODE_ENABLED=true promote DB mode to live', () => {
+  const prevOptIn = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  delete process.env.RAZORPAY_KEY_ID;
+  delete process.env.RAZORPAY_KEY_SECRET;
+  delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  process.env.PAYMENT_LIVE_MODE_ENABLED = 'true';
+  try {
+    // DB holds verified live creds; mode somehow in test (e.g. restored DB).
+    const h = buildHarness({ mode: 'test', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: true });
+    const changed = h.service.reconcileRazorpayModeOnStartup();
+    assert.equal(changed, true);
+    assert.equal(h.data.centralPaymentSettings.razorpay.mode, 'live');
+  } finally {
+    if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+  }
+});
+
+test('Webhook signature verification still works when env key pair is set but RAZORPAY_WEBHOOK_SECRET is empty (DB fallback)', async () => {
+  const crypto = await import('node:crypto');
+  const prevKeyId = process.env.RAZORPAY_KEY_ID;
+  const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+  const prevWebhook = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const prevOptIn = process.env.PAYMENT_LIVE_MODE_ENABLED;
+  process.env.RAZORPAY_KEY_ID = LIVE_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = LIVE_KEY_SECRET;
+  delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  process.env.PAYMENT_LIVE_MODE_ENABLED = 'true';
+  try {
+    const h = buildHarness({ mode: 'live', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: true });
+    // DB stored webhook secret = 'whsec_guard' (see buildHarness).
+    const rawBody = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_x', amount: 100 } } } });
+    const sig = crypto.createHmac('sha256', 'whsec_guard').update(rawBody).digest('hex');
+    const res = await h.service.processRazorpayWebhook({
+      rawBody,
+      parsedBody: JSON.parse(rawBody),
+      signatureHeader: sig,
+    });
+    assert.notEqual(res.status, 400, 'signature must be accepted using the DB-stored webhook secret');
+  } finally {
+    if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevKeyId;
+    if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    if (prevWebhook === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevWebhook;
+    if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
+    else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
+  }
+});

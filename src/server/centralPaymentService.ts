@@ -60,6 +60,23 @@ import { getCheckoutDetailsError } from '../utils/checkoutValidation';
 import { isValidPaymentDate, isValidUTR } from '../utils/payment-rules';
 import { deriveOrderPaymentFacts } from '../utils/paymentSync';
 
+// Safe structured Razorpay logging — NEVER accepts or prints keyId/keySecret/webhookSecret.
+// Only non-sensitive identifiers (order IDs, payment IDs, amounts, mode, status, error codes) are logged.
+type RzpLogLevel = 'info' | 'warn' | 'error';
+function rzpLog(level: RzpLogLevel, event: string, fields: Record<string, string | number | boolean | undefined>): void {
+  try {
+    const parts = Object.entries(fields)
+      .filter(([, v]) => v !== undefined && v !== '')
+      .map(([k, v]) => `${k}=${String(v).replace(/[\r\n]/g, ' ').slice(0, 120)}`);
+    const line = `[Razorpay] ${event}${parts.length ? ' ' + parts.join(' ') : ''}`;
+    if (level === 'error') console.error(line);
+    else if (level === 'warn') console.warn(line);
+    else console.info(line);
+  } catch {
+    // logging must never throw
+  }
+}
+
 export interface CentralPaymentDbBridge {
   getData: () => {
     settings: WebsiteSettings;
@@ -200,28 +217,35 @@ export class CentralPaymentService {
     const envKeySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
     const envWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
 
-    // Operator-managed environment credentials (e.g. Render) take precedence when a complete
-    // Key ID + Key Secret pair is present, so deployment env vars are the source of truth.
-    // If the env pair is incomplete, fall back to the Super-Admin DB-encrypted credentials.
+    // Decrypt the Super-Admin DB-encrypted credentials once so they can be used as a
+    // fallback for any env value that is not set (e.g. env key pair set but webhook
+    // secret left only in the DB — previously the DB webhook secret was ignored and
+    // every webhook signature check failed).
+    const dbKeyId = decryptPaymentSecret(cfg.razorpay.keyIdEncrypted);
+    const dbKeySecret = decryptPaymentSecret(cfg.razorpay.keySecretEncrypted);
+    const dbWebhookSecret = decryptPaymentSecret(cfg.razorpay.webhookSecretEncrypted);
+
+    // Operator-managed environment credentials (e.g. Hostinger VPS / Render) take precedence
+    // when a complete Key ID + Key Secret pair is present, so deployment env vars are the
+    // source of truth. If the env pair is incomplete, fall back to the DB-encrypted pair.
+    // The webhook secret resolves independently: env first, then the DB-stored secret — so
+    // setting only the key pair in env never silently breaks webhook verification.
     if (envKeyId && envKeySecret) {
       return {
         keyId: envKeyId,
         keySecret: envKeySecret,
-        webhookSecret: envWebhookSecret,
+        webhookSecret: envWebhookSecret || dbWebhookSecret,
         mode: envKeyId.startsWith('rzp_live_') ? 'live' : 'test',
         source: 'environment',
       };
     }
 
-    const dbKeyId = decryptPaymentSecret(cfg.razorpay.keyIdEncrypted);
-    const dbKeySecret = decryptPaymentSecret(cfg.razorpay.keySecretEncrypted);
-    const dbWebhookSecret = decryptPaymentSecret(cfg.razorpay.webhookSecretEncrypted);
-
     if (dbKeyId || dbKeySecret || dbWebhookSecret) {
       return {
         keyId: dbKeyId,
         keySecret: dbKeySecret,
-        webhookSecret: dbWebhookSecret,
+        // A webhook-secret override in env (even when the key pair lives in the DB) is honoured.
+        webhookSecret: envWebhookSecret || dbWebhookSecret,
         mode: cfg.razorpay.mode,
         source: 'database_encrypted',
       };
@@ -2335,9 +2359,17 @@ export class CentralPaymentService {
       }
     );
     if (!rzpRes.ok || !rzpRes.order) {
+      rzpLog('error', 'checkout_order_failed', { entity: payload.entityType, entityId: payload.entityId, mode: rzp.mode, error: rzpRes.error || 'unknown' });
       throw new Error(rzpRes.error || 'Unable to create Razorpay checkout order.');
     }
 
+    rzpLog('info', 'checkout_order_created', {
+      entity: payload.entityType,
+      entityId: payload.entityId,
+      razorpayOrderId: rzpRes.order.id,
+      amountInr: amountCheck.payableAmount,
+      mode: rzp.mode,
+    });
     const now = new Date().toISOString();
     const tx: CentralPaymentTransaction = {
       id: `cptx-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
@@ -2447,6 +2479,13 @@ export class CentralPaymentService {
       keySecret: rzp.keySecret,
     });
     if (!sigValid) {
+      rzpLog('warn', 'checkout_signature_invalid', {
+        entity: payload.entityType,
+        entityId: payload.entityId,
+        razorpayOrderId: payload.razorpayOrderId,
+        razorpayPaymentId: payload.razorpayPaymentId,
+        mode: rzp.mode,
+      });
       tx.paymentStatus = 'Failed';
       tx.verificationStatus = 'Rejected';
       tx.rejectionReason = 'Invalid Razorpay cryptographic signature.';
@@ -2484,6 +2523,14 @@ export class CentralPaymentService {
     }
 
     const now = new Date().toISOString();
+    rzpLog('info', 'checkout_payment_verified', {
+      entity: payload.entityType,
+      entityId: payload.entityId,
+      razorpayOrderId: payload.razorpayOrderId,
+      razorpayPaymentId: payload.razorpayPaymentId,
+      amountInr: tx.amount,
+      mode: rzp.mode,
+    });
     tx.razorpayPaymentId = payload.razorpayPaymentId;
     tx.razorpaySignatureVerified = true;
     tx.paymentStatus = 'Paid';
@@ -2951,7 +2998,15 @@ export class CentralPaymentService {
       webhookSecret: resolved.webhookSecret,
     });
 
+    rzpLog('info', 'webhook_received', {
+      eventType,
+      eventId,
+      mode: cfg.razorpay.mode,
+      hasSignature: Boolean(params.signatureHeader),
+      webhookSecretConfigured: Boolean(resolved.webhookSecret),
+    });
     if (!sigValid) {
+      rzpLog('warn', 'webhook_signature_invalid', { eventType, eventId, mode: cfg.razorpay.mode });
       const log: RazorpayWebhookEventLog = {
         id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         eventId,
@@ -2975,6 +3030,7 @@ export class CentralPaymentService {
       (l) => l.eventId === eventId && l.processed
     );
     if (alreadyProcessed) {
+      rzpLog('info', 'webhook_duplicate_ignored', { eventType, eventId, transactionId: alreadyProcessed.relatedTransactionId });
       data.razorpayWebhookLogs!.unshift({
         id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         eventId,
@@ -3038,6 +3094,7 @@ export class CentralPaymentService {
       // `payment.captured` arrives for the SAME QR + SAME amount. Both events are idempotent:
       // the transaction is already Paid, so the second event is acknowledged without a second update.
       if (relatedTx.paymentStatus === 'Paid') {
+        rzpLog('info', 'webhook_already_settled', { eventType, eventId, transactionId: relatedTx.transactionId, razorpayPaymentId: rzpPaymentId });
         data.razorpayWebhookLogs!.unshift({
           id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
           eventId,
@@ -3092,6 +3149,15 @@ export class CentralPaymentService {
             rzpPaymentId,
             isQrCreditEvent ? 'Razorpay Dynamic QR Webhook (Verified)' : 'Razorpay Webhook (Verified)'
           );
+          rzpLog('info', 'webhook_payment_settled', {
+            eventType,
+            eventId,
+            transactionId: relatedTx.transactionId,
+            razorpayOrderId: rzpOrderId,
+            razorpayPaymentId: rzpPaymentId,
+            amountInr,
+            mode: cfg.razorpay.mode,
+          });
         } catch (err: any) {
           data.razorpayWebhookLogs!.unshift({
             id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
@@ -3140,6 +3206,13 @@ export class CentralPaymentService {
         return { ok: true, status: 200, message: 'Amount/currency mismatch recorded; order not marked paid.' };
       }
     } else if (relatedTx && eventType === 'payment.failed') {
+      rzpLog('warn', 'webhook_payment_failed', {
+        eventId,
+        transactionId: relatedTx.transactionId,
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: rzpPaymentId,
+        reason: paymentEntity?.error_description || paymentEntity?.error_code || 'unknown',
+      });
       if (relatedTx.paymentStatus !== 'Paid') {
         relatedTx.paymentStatus = 'Failed';
         relatedTx.verificationStatus = 'Rejected';
@@ -3156,6 +3229,15 @@ export class CentralPaymentService {
       }
     }
 
+    if (!relatedTx) {
+      rzpLog('warn', 'webhook_unmatched_transaction', {
+        eventType,
+        eventId,
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: rzpPaymentId,
+        razorpayQrCodeId: rzpQrCodeId,
+      });
+    }
     data.razorpayWebhookLogs!.unshift({
       id: `wh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       eventId,
@@ -3518,18 +3600,26 @@ export class CentralPaymentService {
     const liveReady =
       envLiveOptIn && keyCheck.valid && Boolean(resolved.keySecret) && Boolean(cfg.razorpay.liveVerified);
 
-    // Promote to LIVE when the operator-managed deployment environment provides a complete
-    // live credential pair (RAZORPAY_KEY_ID=rzp_live_... + RAZORPAY_KEY_SECRET, e.g. Render
-    // env vars), or when an explicit PAYMENT_LIVE_MODE_ENABLED=true opt-in is set with live
-    // credentials resolved. Environment credentials are operator-controlled, so their presence
-    // is treated as verified for live mode.
+    // Promote to LIVE when:
+    //  (a) the deployment environment provides a complete live credential pair
+    //      (RAZORPAY_KEY_ID=rzp_live_... + RAZORPAY_KEY_SECRET), OR
+    //  (b) live credentials were verified in the Super Admin panel (liveVerified=true) and
+    //      the operator explicitly opted in with PAYMENT_LIVE_MODE_ENABLED=true.
+    // Environment or DB-verified credentials are operator-controlled, so live readiness
+    // requires the explicit env opt-in (prevents a stale/accidental live flag from charging).
+    const envLiveOptInNow = envLiveOptIn;
     const envLiveReady =
       resolved.source === 'environment' &&
       keyCheck.valid &&
       Boolean(resolved.keySecret) &&
-      (envLiveOptIn || String(process.env.RAZORPAY_KEY_ID || '').trim().startsWith('rzp_live_'));
+      (envLiveOptInNow || String(process.env.RAZORPAY_KEY_ID || '').trim().startsWith('rzp_live_'));
+    const verifiedLiveReady =
+      envLiveOptInNow &&
+      keyCheck.valid &&
+      Boolean(resolved.keySecret) &&
+      Boolean(cfg.razorpay.liveVerified);
 
-    if (envLiveReady) {
+    if (envLiveReady || verifiedLiveReady) {
       const changed =
         cfg.razorpay.mode !== 'live' || cfg.razorpay.liveVerified !== true;
       cfg.razorpay.mode = 'live';
@@ -3551,8 +3641,9 @@ export class CentralPaymentService {
       if (changed || methodsChanged) {
         cfg.razorpay.updatedAt = new Date().toISOString();
         cfg.razorpay.updatedBy = 'System';
-        cfg.razorpay.lastConnectionMessage =
-          'LIVE mode enabled from operator-managed Razorpay environment credentials.';
+        cfg.razorpay.lastConnectionMessage = envLiveReady
+          ? 'LIVE mode enabled from operator-managed Razorpay environment credentials.'
+          : 'LIVE mode enabled from verified Razorpay live credentials (PAYMENT_LIVE_MODE_ENABLED=true).';
       }
       return changed || methodsChanged;
     }
