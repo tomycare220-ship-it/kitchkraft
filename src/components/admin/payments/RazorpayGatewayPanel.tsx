@@ -233,6 +233,16 @@ export const RazorpayGatewayPanel: React.FC<RazorpayGatewayPanelProps> = ({
               <p className="text-[11px] text-slate-500 mt-1">{config.lastConnectionMessage}</p>
             )}
           </div>
+          {config.webhookSecretLooksLikeUrl && (
+            <p
+              role="alert"
+              className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900"
+            >
+              Webhook secret looks like a URL (the endpoint address was saved in the secret field). Webhook
+              signature verification will fail (HTTP 400). Paste the <strong>Secret</strong> shown in Razorpay
+              Dashboard &rarr; Webhooks &rarr; (your webhook) into the Webhook Secret field.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

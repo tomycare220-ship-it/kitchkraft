@@ -299,6 +299,9 @@ export class CentralPaymentService {
           ? 'verified'
           : 'configured'
         : 'not_configured',
+      // A webhook secret must be the Dashboard "Secret" (not the endpoint URL). Flag a
+      // mis-saved URL so the operator can see it before webhooks silently fail with 400.
+      webhookSecretLooksLikeUrl: /^https?:\/\//i.test(String(resolved.webhookSecret || '').trim()),
       lastWebhookReceivedAt: cfg.razorpay.lastWebhookReceivedAt,
       updatedAt: cfg.razorpay.updatedAt,
       updatedBy: cfg.razorpay.updatedBy,
@@ -2992,6 +2995,12 @@ export class CentralPaymentService {
       `evt-${crypto.createHash('sha256').update(params.rawBody).digest('hex').slice(0, 16)}`;
 
     const now = new Date().toISOString();
+    if (/^https?:\/\//i.test(String(resolved.webhookSecret || '').trim())) {
+      rzpLog('error', 'webhook_secret_looks_like_url', {
+        hint: 'RAZORPAY_WEBHOOK_SECRET is a URL — paste the Dashboard webhook Secret instead',
+        webhookSecretConfigured: true,
+      });
+    }
     const sigValid = verifyRazorpayWebhookSignature({
       rawBody: params.rawBody,
       receivedSignature: params.signatureHeader,

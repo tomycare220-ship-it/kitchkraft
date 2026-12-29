@@ -4392,6 +4392,8 @@ export interface RazorpayGatewayPublicAdminConfig {
   liveVerified: boolean;
   testVerified: boolean;
   webhookEndpointStatus: 'not_configured' | 'configured' | 'verified' | 'error';
+  /** Diagnostics: the stored webhook secret looks like a URL (the endpoint was saved in the secret field) — signatures will fail. */
+  webhookSecretLooksLikeUrl?: boolean;
   lastWebhookReceivedAt?: string;
   updatedAt: string;
   updatedBy: string;

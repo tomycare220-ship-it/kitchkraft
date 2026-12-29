@@ -323,4 +323,23 @@ test('Webhook signature verification still works when env key pair is set but RA
     if (prevOptIn === undefined) delete process.env.PAYMENT_LIVE_MODE_ENABLED;
     else process.env.PAYMENT_LIVE_MODE_ENABLED = prevOptIn;
   }
+});test('Admin DTO flags webhookSecretLooksLikeUrl when the webhook "secret" is actually a URL', () => {
+  const prevW = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const prevK = process.env.RAZORPAY_KEY_ID;
+  const prevS = process.env.RAZORPAY_KEY_SECRET;
+  delete process.env.RAZORPAY_KEY_ID;
+  delete process.env.RAZORPAY_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'https://kitchkraft.in/api/payments/razorpay/webhook';
+  try {
+    const h = buildHarness({ mode: 'live', keyId: LIVE_KEY_ID, keySecret: LIVE_KEY_SECRET, liveVerified: true });
+    const bundle = h.service.getAdminBundle(true);
+    assert.equal(bundle.razorpay?.webhookSecretLooksLikeUrl, true);
+  } finally {
+    if (prevW === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    else process.env.RAZORPAY_WEBHOOK_SECRET = prevW;
+    if (prevK === undefined) delete process.env.RAZORPAY_KEY_ID;
+    else process.env.RAZORPAY_KEY_ID = prevK;
+    if (prevS === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+    else process.env.RAZORPAY_KEY_SECRET = prevS;
+  }
 });
