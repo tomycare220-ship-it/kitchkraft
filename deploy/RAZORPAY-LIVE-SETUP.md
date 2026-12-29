@@ -6,12 +6,12 @@ Production host: `/var/www/kitchkraft` · PM2 process: `kitchkraft` · Site: htt
 
 The application reads exactly these names (server-side only — **never** in frontend code):
 
-| Variable | Purpose | Example format |
-|---|---|---|
-| `RAZORPAY_KEY_ID` | Live Key ID (public by design; sent to Checkout) | `rzp_live_XXXXXXXXXXXXXX` |
-| `RAZORPAY_KEY_SECRET` | Live Key Secret (never leaves server) | `<32-char secret>` |
-| `RAZORPAY_WEBHOOK_SECRET` | Webhook HMAC secret (never leaves server) | `whsec_...` or the webhook secret shown in Razorpay Dashboard |
-| `PAYMENT_LIVE_MODE_ENABLED` | Explicit LIVE opt-in required by the server-side live guard | `true` |
+| Variable                    | Purpose                                                     | Example format                                                |
+| --------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------- |
+| `RAZORPAY_KEY_ID`           | Live Key ID (public by design; sent to Checkout)            | `rzp_live_XXXXXXXXXXXXXX`                                     |
+| `RAZORPAY_KEY_SECRET`       | Live Key Secret (never leaves server)                       | `<32-char secret>`                                            |
+| `RAZORPAY_WEBHOOK_SECRET`   | Webhook HMAC secret (never leaves server)                   | `whsec_...` or the webhook secret shown in Razorpay Dashboard |
+| `PAYMENT_LIVE_MODE_ENABLED` | Explicit LIVE opt-in required by the server-side live guard | `true`                                                        |
 
 Credential precedence (in `src/server/centralPaymentService.ts → resolveRazorpayCredentials`):
 
@@ -80,6 +80,11 @@ pm2 logs kitchkraft --lines 20 | grep -i razorpay
 - Endpoint URL: `https://kitchkraft.in/api/payments/razorpay/webhook`
 - Events: **`payment.captured`**, **`payment.failed`** (also `order.paid`, `qr_code.credited` are handled).
 - The webhook **secret** in the Dashboard must equal `RAZORPAY_WEBHOOK_SECRET`.
+  > **Known issue found on 2026-12-28:** the DB-stored "webhook secret" was actually the **endpoint URL**
+  > (`https://kitchkraft.in/...`), not the Dashboard Secret. The server now flags this in the Super Admin
+  > Payments panel and in pm2 logs (`webhook_secret_looks_like_url`). **Action:** open Razorpay Dashboard →
+  > Webhooks → your webhook → copy the **Secret** shown there → paste into the Webhook Secret field in
+  > Super Admin → Payments → Razorpay (or set `RAZORPAY_WEBHOOK_SECRET=<the secret>` in `.env`), then restart PM2.
 - Every webhook is HMAC-SHA256 verified against the raw request body (`x-razorpay-signature`)
   in timing-safe mode; invalid signatures get HTTP 400 and are logged.
 - Idempotency: duplicate `x-razorpay-event-id` / duplicate payment ID / already-Paid transaction
