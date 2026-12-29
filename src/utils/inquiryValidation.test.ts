@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildInquiryDedupeKey,
+  isDuplicateRecentLead,
   normalizeInquirySource,
   normalizePhoneNumber,
   validateInquirySubmission,
@@ -90,4 +91,31 @@ test('buildInquiryDedupeKey is stable for whitespace/case differences', () => {
     message: 'need 4 burner range',
   });
   assert.notEqual(k1, k3);
+});
+
+test('isDuplicateRecentLead blocks a repeat inside the window and allows older/other ones', () => {
+  const now = 1_700_000_000_000;
+  const leads = [
+    {
+      email: 'Buyer@Example.com',
+      phone: '9876543210',
+      requirements: 'Need 3 burner range',
+      createdAt: new Date(now - 30_000).toISOString(),
+    },
+  ];
+  assert.equal(
+    isDuplicateRecentLead(leads, { email: 'buyer@example.com', phone: '+91 98765 43210', message: 'need 3 burner range' }, now),
+    true,
+    'same enquiry 30s later must be flagged duplicate'
+  );
+  assert.equal(
+    isDuplicateRecentLead(leads, { email: 'buyer@example.com', phone: '9876543210', message: 'need 4 burner range' }, now),
+    false,
+    'a different enquiry must not be blocked'
+  );
+  assert.equal(
+    isDuplicateRecentLead(leads, { email: 'buyer@example.com', phone: '9876543210', message: 'Need 3 burner range' }, now + 5 * 60_000),
+    false,
+    'the same enquiry after the window expires is allowed again'
+  );
 });

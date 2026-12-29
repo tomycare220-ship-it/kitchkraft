@@ -54,6 +54,7 @@ import {
 } from '../utils/inquiryEmail.ts';
 import {
   buildInquiryDedupeKey,
+  isDuplicateRecentLead,
   validateInquirySubmission,
 } from '../utils/inquiryValidation.ts';
 import {
@@ -4874,6 +4875,24 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         duplicate: true,
       });
       return;
+    }
+    // Persistent duplicate check (survives a PM2 restart which clears the in-memory
+    // window): a CRM lead with the same email + phone + requirements created within
+    // the window means this exact enquiry was already received.
+    try {
+      const recentLeads = db.getCRMLeads().slice(0, 40);
+      if (
+        isDuplicateRecentLead(recentLeads, { email: input.email, phone: input.phone, message: input.message }, nowMs, INQUIRY_DEDUPE_WINDOW_MS)
+      ) {
+        res.status(409).json({
+          error: 'This enquiry was already submitted moments ago. Please wait a little before sending it again.',
+          duplicate: true,
+        });
+        inquiryDedupeCache.set(dedupeKey, nowMs);
+        return;
+      }
+    } catch {
+      // Never let the duplicate check break a real enquiry.
     }
     inquiryDedupeCache.set(dedupeKey, nowMs);
 

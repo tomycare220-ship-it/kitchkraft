@@ -179,3 +179,28 @@ export function buildInquiryDedupeKey(input: {
     .trim();
   return `${email}|${phone}|${String(input.productId || '').trim()}|${message}`;
 }
+
+/**
+ * Persistent duplicate check: does a recent CRM lead match this enquiry
+ * (same email + normalised phone + same requirements) inside the window?
+ * Used alongside the in-memory guard so a PM2 restart can't bypass dedupe.
+ */
+export function isDuplicateRecentLead(
+  leads: Array<{ email?: string; phone?: string; requirements?: string; createdAt?: string }>,
+  input: { email: string; phone: string; message: string },
+  nowMs: number = Date.now(),
+  windowMs: number = 2 * 60 * 1000
+): boolean {
+  const email = input.email.trim().toLowerCase();
+  const phone = normalizePhoneNumber(input.phone).normalized || input.phone.replace(/\D/g, '');
+  const message = input.message.trim().toLowerCase();
+  return leads.some((l) => {
+    const createdMs = new Date(String(l.createdAt || '')).getTime();
+    if (!Number.isFinite(createdMs) || nowMs - createdMs > windowMs) return false;
+    return (
+      String(l.email || '').trim().toLowerCase() === email &&
+      String(l.phone || '').replace(/\D/g, '') === phone &&
+      String(l.requirements || '').trim().toLowerCase() === message
+    );
+  });
+}
