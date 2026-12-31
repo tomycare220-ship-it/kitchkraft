@@ -3,6 +3,13 @@ import { WebsiteSettings } from '../types';
 export const OFFICIAL_LOGO_URL =
   '/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png';
 
+/** Official KitchKraft Industries Pvt. Ltd. social media accounts */
+export const OFFICIAL_SOCIAL_LINKS = {
+  instagram: 'https://www.instagram.com/kitchkraftindustries/',
+  facebook: 'https://www.facebook.com/share/1FsRRqdUxd/',
+  youtube: 'https://youtube.com/@kitchkraftindustries',
+} as const;
+
 export const OFFICIAL_COMPANY_PROFILE = {
   companyName: 'KitchKraft Industries Pvt. Ltd.',
   tagline: 'Krafting Your Needs',
@@ -41,6 +48,30 @@ export function toMailtoHref(email: string | undefined): string {
 export function resolveLogoUrl(logoUrl?: string): string {
   const trimmed = (logoUrl || '').trim();
   return trimmed.length > 0 ? trimmed : OFFICIAL_LOGO_URL;
+}
+
+/**
+ * Returns the effective social media URLs — configured CMS/admin values take precedence,
+ * falling back to the official KitchKraft accounts so the footer always shows the real links.
+ */
+export function resolveSocialLinks(configured?: Partial<{
+  facebook?: string;
+  instagram?: string;
+  youtube?: string;
+  linkedin?: string;
+  whatsapp?: string;
+}> | null) {
+  const pick = (val: string | undefined, fallback: string) => {
+    const trimmed = (val || '').trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : fallback;
+  };
+  return {
+    instagram: pick(configured?.instagram, OFFICIAL_SOCIAL_LINKS.instagram),
+    facebook: pick(configured?.facebook, OFFICIAL_SOCIAL_LINKS.facebook),
+    youtube: pick(configured?.youtube, OFFICIAL_SOCIAL_LINKS.youtube),
+    linkedin: (configured?.linkedin || '').trim(),
+    whatsapp: (configured?.whatsapp || '').trim(),
+  };
 }
 
 export function getCompanyOffices(settings: Partial<WebsiteSettings>): CompanyOfficeEntry[] {

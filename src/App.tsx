@@ -99,6 +99,8 @@ const CustomerPortalView = lazy(() => import('./views/CustomerPortalView').then(
 const AboutView = lazy(() => import('./views/AboutView').then((m) => ({ default: m.AboutView })));
 const ContactView = lazy(() => import('./views/ContactView').then((m) => ({ default: m.ContactView })));
 const ServiceAreasView = lazy(() => import('./views/ServiceAreasView').then((m) => ({ default: m.ServiceAreasView })));
+const LegalPolicyPageView = lazy(() => import('./views/LegalPolicyPageView').then((m) => ({ default: m.LegalPolicyPageView })));
+const LEGAL_VIEW_KEYS = ['privacy-policy', 'terms-conditions', 'refund-cancellation-policy', 'shipping-delivery-policy'];
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })));
 const IndustrialMachineryView = lazy(() => import('./views/IndustrialMachineryView').then((m) => ({ default: m.IndustrialMachineryView })));
 const IceCreamPlantView = lazy(() => import('./views/IceCreamPlantView').then((m) => ({ default: m.IceCreamPlantView })));
@@ -200,6 +202,13 @@ export default function App() {
         setActiveView('payments');
       } else if (path === '/service-areas') {
         setActiveView('service-areas');
+      } else if (
+        path === '/privacy-policy' ||
+        path === '/terms-conditions' ||
+        path === '/refund-cancellation-policy' ||
+        path === '/shipping-delivery-policy'
+      ) {
+        setActiveView(path.replace(/^\//, ''));
       } else if (path === '/' || path === '') {
         setActiveView('home');
       }
@@ -683,6 +692,13 @@ export default function App() {
         window.history.pushState({ view: 'payments' }, '', '/payments');
       } else if (view === 'service-areas') {
         window.history.pushState({ view: 'service-areas' }, '', '/service-areas');
+      } else if (
+        view === 'privacy-policy' ||
+        view === 'terms-conditions' ||
+        view === 'refund-cancellation-policy' ||
+        view === 'shipping-delivery-policy'
+      ) {
+        window.history.pushState({ view }, '', `/${view}`);
       } else if (view === 'home' && window.location.pathname !== '/') {
         window.history.replaceState({ view: 'home' }, '', '/');
       }
@@ -1702,6 +1718,14 @@ export default function App() {
 
         {activeView === 'service-areas' && (
           <ServiceAreasView products={products} onNavigate={handleNavigate} />
+        )}
+
+        {LEGAL_VIEW_KEYS.includes(activeView) && (
+          <LegalPolicyPageView
+            pageKey={activeView as any}
+            settings={settings}
+            onNavigate={handleNavigate}
+          />
         )}
         </div>
       </main>

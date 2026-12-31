@@ -22,13 +22,15 @@ import { CompanyBankQrSettingsPanel } from './CompanyBankQrSettingsPanel';
 import { RazorpayGatewayPanel } from './RazorpayGatewayPanel';
 import { PaymentTransactionsPanel } from './PaymentTransactionsPanel';
 import { PaymentRefundsPanel } from './PaymentRefundsPanel';
+import { RefundTasksPanel } from './RefundTasksPanel';
 
 export type PaymentSectionKey =
   | 'pay-dashboard'
   | 'pay-bank-settings'
   | 'pay-razorpay-settings'
   | 'pay-transactions'
-  | 'pay-refunds';
+  | 'pay-refunds'
+  | 'pay-refund-tasks';
 
 interface PaymentManagementSuiteProps {
   section: PaymentSectionKey;
@@ -117,6 +119,12 @@ export const PaymentManagementSuite: React.FC<PaymentManagementSuiteProps> = ({
       label: 'Refunds & Reversals',
       icon: RotateCcw,
       visible: canRefund,
+    },
+    {
+      key: 'pay-refund-tasks',
+      label: 'Refund Payment (Approved Complaints)',
+      icon: Receipt,
+      visible: canRefund || hasEmployeePermission(currentUser, 'refunds.execute'),
     },
   ];
 
@@ -221,6 +229,10 @@ export const PaymentManagementSuite: React.FC<PaymentManagementSuiteProps> = ({
             <span>Access restricted: Refund operations require Accounts or Super Admin permission.</span>
           </div>
         ))}
+
+      {section === 'pay-refund-tasks' && (
+        <RefundTasksPanel currentUser={currentUser} onBanner={onBanner} syncTick={syncTick} />
+      )}
     </div>
   );
 };

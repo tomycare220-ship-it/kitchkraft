@@ -80,7 +80,9 @@ export class OrderRealtimeHub {
               isEmployeeRole(session.role) &&
               (hasEmployeePermission(session, 'orders.view') ||
                 hasEmployeePermission(session, 'orders.manage') ||
-                hasEmployeePermission(session, 'payments.verify'));
+                hasEmployeePermission(session, 'payments.verify') ||
+                hasEmployeePermission(session, 'complaints.view') ||
+                hasEmployeePermission(session, 'refunds.execute'));
 
             const scope: 'staff' | 'customer' = staffAuthorized ? 'staff' : 'customer';
             const client: AuthenticatedClient = {

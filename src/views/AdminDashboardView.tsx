@@ -13,6 +13,7 @@ import {
   Globe,
   Bell,
   ShieldCheck,
+  ShieldAlert,
   Award,
   Settings,
   History,
@@ -149,6 +150,7 @@ import {
   PaymentManagementSuite,
   PaymentSectionKey,
 } from '../components/admin/payments/PaymentManagementSuite';
+import { ComplaintsSuite } from '../components/admin/ComplaintsSuite';
 import { CustomerMasterAdmin } from '../components/admin/CustomerMasterAdmin';
 import {
   RecordFilterBar,
@@ -213,6 +215,9 @@ type AdminModule =
   | 'pay-razorpay-settings'
   | 'pay-transactions'
   | 'pay-refunds'
+  | 'pay-refund-tasks'
+  | 'complaints'
+  | 'complaint-settings'
   | 'erp'
   | 'purchases'
   | 'inventory'
@@ -650,7 +655,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       can('products.view') ||
       can('products.manage') ||
       can('inventory.manage') ||
-      can('admin_staff.view'),
+      can('admin_staff.view') ||
+      can('complaints.view') ||
+      can('refunds.execute'),
     onEvent: (event) => {
       if (event.order) {
         setOrders((prev) => upsertOrderInList(prev, event.order!));
@@ -700,13 +707,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         event.type === 'payment:verified' ||
         event.type === 'payment:rejected' ||
         event.type === 'payment:submitted' ||
-        event.type === 'invoice:updated'
+        event.type === 'invoice:updated' ||
+        event.type === 'complaint:updated' ||
+        event.type === 'complaint:notification' ||
+        event.type === 'refund:updated'
       ) {
         if (can('invoices.manage')) {
           api.getInvoices().then(setInvoices).catch(() => {});
         }
         api.getFinancialSummary?.().then?.((s: any) => { if (s) setFinancialSummary(s); }).catch(() => {});
         bumpPaymentSyncTick();
+        if (event.type === 'complaint:updated' || event.type === 'refund:updated') {
+          if (can('orders.view') || can('orders.manage')) {
+            api.getOrders().then(setOrders).catch(() => {});
+          }
+        }
       }
     },
     onReconnect: () => {
@@ -1024,6 +1039,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         badge: pendingVerificationOrders.length,
       },
       { id: 'pay-refunds', label: 'Refunds & Reversals', icon: RotateCcw, group: 'PAYMENT MANAGEMENT' },
+      { id: 'pay-refund-tasks', label: 'Refund Payment (Approved)', icon: IndianRupee, group: 'PAYMENT MANAGEMENT' },
+
+      // SALES & CUSTOMERS — Customer Complaints & Resolution Management
+      {
+        id: 'complaints',
+        label: 'Customer Complaints & Resolution',
+        icon: ShieldAlert,
+        group: 'Sales & Customers',
+      },
+      {
+        id: 'complaint-settings',
+        label: 'Order, Complaint & Refund Settings',
+        icon: Settings,
+        group: 'System Governance',
+      },
 
       // ADMINISTRATION (Staff Register, Attendance, Shift/OT/OD, Payroll, Site Login, Leaves, Reports & Settings)
       { id: 'adm-staff-register', label: 'Staff Register', icon: Users, group: 'ADMINISTRATION' },
@@ -2677,7 +2707,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             activeModule === 'pay-bank-settings' ||
             activeModule === 'pay-razorpay-settings' ||
             activeModule === 'pay-transactions' ||
-            activeModule === 'pay-refunds') &&
+            activeModule === 'pay-refunds' ||
+            activeModule === 'pay-refund-tasks') &&
             canAccess(activeModule) && (
               <PaymentManagementSuite
                 section={activeModule as PaymentSectionKey}
@@ -2691,6 +2722,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   if (latestSettings) onSettingsUpdated(latestSettings);
                 }}
                 onBanner={showBanner}
+              />
+            )}
+
+          {/* ==============================================================
+              CUSTOMER COMPLAINTS & RESOLUTION MANAGEMENT (Admin / Sales / Accounts)
+             ============================================================== */}
+          {(activeModule === 'complaints' || activeModule === 'complaint-settings') &&
+            canAccess(activeModule) && (
+              <ComplaintsSuite
+                currentUser={currentUser}
+                onBanner={showBanner}
+                syncTick={paymentSyncTickRef.current}
+                initialSection={activeModule === 'complaint-settings' ? 'settings' : 'complaints'}
               />
             )}
 

@@ -153,6 +153,12 @@ export const ALL_EMPLOYEE_PERMISSIONS: EmployeePermission[] = [
   'user_profiles.view',
   'user_profiles.manage',
   'user_profiles.status',
+  'complaints.view',
+  'complaints.verify',
+  'complaints.approve',
+  'complaints.settings',
+  'refunds.approve',
+  'refunds.execute',
 ];
 
 export const PERMISSION_LABELS: Record<EmployeePermission, string> = {
@@ -236,6 +242,12 @@ export const PERMISSION_LABELS: Record<EmployeePermission, string> = {
   'user_profiles.view': 'Administration: View All User Profiles, Photos & Activity History',
   'user_profiles.manage': 'Administration: Edit User Profiles, Photos & Reset Passwords',
   'user_profiles.status': 'Administration: Activate or Deactivate User Accounts',
+  'complaints.view': 'Customer Complaints: View Complaints & Resolution History',
+  'complaints.verify': 'Customer Complaints: Verify Complaints, Add Internal Notes & Recommend Resolutions',
+  'complaints.approve': 'Customer Complaints: Approve/Reject Complaints, Resolutions & Customer Responses',
+  'complaints.settings': 'Order, Complaint & Refund Settings (Window, Categories, Permissions)',
+  'refunds.approve': 'Refunds: Super Admin Approval of Complaint Refunds',
+  'refunds.execute': 'Refunds: Accounts Execution of Approved Refunds',
 };
 
 export const ROLE_DEFAULT_PERMISSIONS: Record<EmployeeRole, EmployeePermission[]> = {
@@ -257,6 +269,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<EmployeeRole, EmployeePermission[]
     'payments.view',
     'payments.links',
     'reports.sales',
+    'complaints.view',
+    'complaints.verify',
   ],
   accountant: [
     'dashboard.accountant',
@@ -276,6 +290,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<EmployeeRole, EmployeePermission[]
     'payments.verify',
     'payments.refund',
     'payments.links',
+    'complaints.view',
+    'refunds.execute',
     'purchases.manage',
     'suppliers.manage',
     'inventory.manage',
@@ -356,6 +372,8 @@ export const MODULE_REQUIRED_PERMISSION: Record<string, EmployeePermission> = {
   'adm-ot-dashboard': 'admin_ot_od.view',
   'adm-od-dashboard': 'admin_ot_od.view',
   'adm-user-profiles': 'user_profiles.view',
+  complaints: 'complaints.view',
+  'complaint-settings': 'complaints.settings',
 };
 
 export function resolveEffectivePermissions(

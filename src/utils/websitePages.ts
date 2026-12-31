@@ -9,7 +9,7 @@ import {
   WebsitePageSection,
   WebsiteSettings,
 } from '../types';
-import { OFFICIAL_COMPANY_PROFILE, OFFICIAL_LOGO_URL } from './companyProfile';
+import { OFFICIAL_COMPANY_PROFILE, OFFICIAL_LOGO_URL, OFFICIAL_SOCIAL_LINKS } from './companyProfile';
 
 export const WEBSITE_PAGE_KEYS: WebsitePageKey[] = [
   'home',
@@ -230,10 +230,10 @@ export function buildDefaultWebsiteGlobalSettings(
       legacyCms?.socialLinks?.whatsapp ||
       `https://wa.me/${(settings?.phone || OFFICIAL_COMPANY_PROFILE.phone).replace(/[^\d]/g, '')}`,
     socialLinks: {
-      facebook: legacyCms?.socialLinks?.facebook || '',
-      instagram: legacyCms?.socialLinks?.instagram || '',
+      facebook: legacyCms?.socialLinks?.facebook || OFFICIAL_SOCIAL_LINKS.facebook,
+      instagram: legacyCms?.socialLinks?.instagram || OFFICIAL_SOCIAL_LINKS.instagram,
       linkedin: legacyCms?.socialLinks?.linkedin || '',
-      youtube: legacyCms?.socialLinks?.youtube || '',
+      youtube: legacyCms?.socialLinks?.youtube || OFFICIAL_SOCIAL_LINKS.youtube,
       whatsapp: legacyCms?.socialLinks?.whatsapp || '',
     },
     seoDefaultTitle:
@@ -564,10 +564,10 @@ export function buildDefaultWebsitePages(
       legacyCms?.socialLinks?.whatsapp ||
       `https://wa.me/${(settings?.phone || OFFICIAL_COMPANY_PROFILE.phone).replace(/[^\d]/g, '')}`,
     socialLinks: {
-      facebook: legacyCms?.socialLinks?.facebook || '',
-      instagram: legacyCms?.socialLinks?.instagram || '',
+      facebook: legacyCms?.socialLinks?.facebook || OFFICIAL_SOCIAL_LINKS.facebook,
+      instagram: legacyCms?.socialLinks?.instagram || OFFICIAL_SOCIAL_LINKS.instagram,
       linkedin: legacyCms?.socialLinks?.linkedin || '',
-      youtube: legacyCms?.socialLinks?.youtube || '',
+      youtube: legacyCms?.socialLinks?.youtube || OFFICIAL_SOCIAL_LINKS.youtube,
       whatsapp: legacyCms?.socialLinks?.whatsapp || '',
     },
     contactFormFields: [

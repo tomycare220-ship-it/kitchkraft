@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   LayoutDashboard,
   Package,
+  Truck,
   Heart,
   GitCompare,
   ShoppingCart,
@@ -41,8 +42,16 @@ import {
   KitchenPlannerDesign,
   CentralPaymentTransaction,
   PaymentRefundRecord,
+  OrderComplaintSnapshot,
 } from '../types';
 import { api } from '../utils/api';
+import {
+  ComplaintFormModal,
+  ComplaintOrderButton,
+  MyComplaintsSection,
+  DeliveredOrderDetailsModal,
+  useServerClock,
+} from '../components/customer/ComplaintSystem';
 import { formatLength } from '../utils/plannerMath';
 import { GSTInvoiceModal } from '../components/admin/GSTInvoiceModal';
 import { QuotationPrintModal } from '../components/admin/QuotationPrintModal';
@@ -65,6 +74,7 @@ export type CustomerSection =
   | 'dashboard'
   | 'orders'
   | 'payments'
+  | 'complaints'
   | 'wishlist'
   | 'compare'
   | 'designs'
@@ -163,6 +173,25 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
   const [orders, setOrders] = useState<Order[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [quotations, setQuotations] = useState<Quotation[]>([]);
+  // Complaint eligibility snapshots (server-derived delivery timestamps & windows)
+  const [complaintSnapshots, setComplaintSnapshots] = useState<Record<string, OrderComplaintSnapshot>>({});
+  const [complaintConfig, setComplaintConfig] = useState<{
+    complaintWindowMinutes: number;
+    categories: Array<{ key: string; label: string }>;
+    allowedImageFormats: string[];
+    maxImagesPerComplaint: number;
+    maxImageSizeMb: number;
+    exchangeEnabled: boolean;
+    serviceEnabled: boolean;
+    refundEnabled: boolean;
+    grievanceOfficerName: string;
+    grievanceOfficerEmail: string;
+    grievanceOfficerPhone: string;
+    serverTime: string;
+  } | null>(null);
+  const [complaintFormTarget, setComplaintFormTarget] = useState<{ order: Order; snapshot: OrderComplaintSnapshot } | null>(null);
+  const [deliveredDetailsOrder, setDeliveredDetailsOrder] = useState<Order | null>(null);
+  const [myComplaintsFocusId, setMyComplaintsFocusId] = useState<string | null>(null);
   const [wishlistItems, setWishlistItems] = useState<
     Array<{ id: string; productId: string; addedAt: string; product: Product }>
   >([]);
@@ -242,7 +271,7 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
     }
     setLoading(true);
     try {
-      const [ordersData, invData, qtData, wlData, cmpData, profileData, designsData, payHistory] = await Promise.all([
+      const [ordersData, invData, qtData, wlData, cmpData, profileData, designsData, payHistory, myComplaintsRes, cmpConfig] = await Promise.all([
         api.getOrders(currentUser.email),
         api.getInvoices(),
         api.getQuotations(),
@@ -251,11 +280,17 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
         api.getCustomerProfile().catch(() => null),
         api.getCustomerPlannerDesigns().catch(() => []),
         api.getCustomerPaymentHistory().catch(() => ({ transactions: [], refunds: [] })),
+        api.getMyComplaints().catch(() => null),
+        api.getComplaintConfig().catch(() => null),
       ]);
 
       setOrders(ordersData);
       setInvoices(invData.filter((i) => i.email.toLowerCase() === currentUser.email.toLowerCase()));
       setQuotations(qtData.filter((q) => q.email.toLowerCase() === currentUser.email.toLowerCase()));
+      if (myComplaintsRes?.orderSnapshots) {
+        setComplaintSnapshots(myComplaintsRes.orderSnapshots);
+      }
+      if (cmpConfig) setComplaintConfig(cmpConfig);
       setWishlistItems(wlData.items || []);
       setCompareProducts(cmpData.products || []);
       setSavedDesigns(Array.isArray(designsData) ? designsData : []);
@@ -295,6 +330,14 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
   useOrderRealtime({
     enabled: Boolean(currentUser?.id),
     onEvent: (event) => {
+      if (event.type === 'complaint:updated' || event.type === 'complaint:notification' || event.type === 'refund:updated') {
+        void refreshComplaintData();
+      }
+      if (event.type === 'delivery:updated' && event.order) {
+        // Order was just marked Delivered — refresh complaint eligibility so the
+        // "Register Complaint" button + countdown appear without a manual reload.
+        void refreshComplaintData();
+      }
       if (event.order) {
         setOrders((prev) => upsertOrderInList(prev, event.order!));
       }
@@ -406,6 +449,12 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
   }> = [
     { id: 'dashboard', label: 'My Dashboard', icon: LayoutDashboard },
     { id: 'orders', label: 'My Orders', icon: Package, badge: orders.length },
+    {
+      id: 'complaints',
+      label: 'My Complaints',
+      icon: Clock,
+      badge: Object.values(complaintSnapshots).reduce((sum, s) => sum + (s.complaints?.length || 0), 0),
+    },
     { id: 'payments', label: 'My Payments & Receipts', icon: CreditCard, badge: paymentTransactions.length },
     { id: 'cart', label: 'My Cart', icon: ShoppingCart, badge: totalCartCount },
     { id: 'wishlist', label: 'My Wishlist', icon: Heart, badge: wishlistIds.length },
@@ -524,6 +573,30 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
   };
 
   const activeNavLabel = navItems.find((n) => n.id === activeSection)?.label || 'My Dashboard';
+
+  // Server-synced clock — complaint windows are computed from server delivery timestamps,
+  // never from the customer's browser clock.
+  const serverClock = useServerClock(complaintConfig?.serverTime);
+
+  const loadOrderComplaintSnapshot = async (orderId: string): Promise<OrderComplaintSnapshot | null> => {
+    try {
+      const snap = await api.getOrderComplaintSnapshot(orderId);
+      setComplaintSnapshots((prev) => ({ ...prev, [orderId]: snap }));
+      return snap;
+    } catch (err: any) {
+      showBanner(err?.message || 'Could not load complaint eligibility.', 'error');
+      return null;
+    }
+  };
+
+  const refreshComplaintData = async () => {
+    try {
+      const res = await api.getMyComplaints();
+      if (res?.orderSnapshots) setComplaintSnapshots(res.orderSnapshots);
+    } catch {
+      // non-blocking
+    }
+  };
 
   return (
     <div className="bg-[#f8f9fa] min-h-[85vh] py-6 sm:py-8">
@@ -919,6 +992,22 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                 {deliveryFacts.isDelivered && (
                                   <div className="text-[10px] text-emerald-700 font-semibold mt-1">
                                     Delivered{ord.deliveredAt ? ` on ${new Date(ord.deliveredAt).toLocaleDateString('en-GB')}` : ''}
+                                    {ord.deliveredAt ? ` at ${new Date(ord.deliveredAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}
+                                  </div>
+                                )}
+                                {(ord.orderStatus === 'Delivered' || ord.deliveryStatus === 'Delivered') && (
+                                  <div className="mt-1.5">
+                                    <ComplaintOrderButton
+                                      order={ord}
+                                      snapshot={complaintSnapshots[ord.id]}
+                                      serverClock={serverClock}
+                                      onOpenForm={(o, snap) => setComplaintFormTarget({ order: o, snapshot: snap })}
+                                      onLoadSnapshot={loadOrderComplaintSnapshot}
+                                      onViewComplaint={(ticketId) => {
+                                        setMyComplaintsFocusId(ticketId);
+                                        setActiveSection('complaints');
+                                      }}
+                                    />
                                   </div>
                                 )}
                                 {ord.trackingNumber && (
@@ -976,6 +1065,19 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                         <Eye className="w-3.5 h-3.5" />
                                         <span>Order &amp; Payment</span>
                                       </button>
+                                      {(ord.orderStatus === 'Delivered' || ord.deliveryStatus === 'Delivered') && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDeliveredDetailsOrder(ord);
+                                            setOpenActionOrderId(null);
+                                          }}
+                                          className="w-full px-3 py-1.5 text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 font-semibold"
+                                        >
+                                          <Truck className="w-3.5 h-3.5" />
+                                          <span>Delivery Record</span>
+                                        </button>
+                                      )}
                                       {ord.invoiceNumber && (
                                         <button
                                           type="button"
@@ -1409,7 +1511,30 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
               </div>
             )}
 
-            {/* 7. MY INVOICES */}
+            {/* 7. MY COMPLAINTS (Customer Complaint Tracking & History) */}
+            {activeSection === 'complaints' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-lg font-black text-slate-900">My Complaints &amp; Complaint History</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Track complaint tickets, uploaded images, company responses, resolutions and refund status.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshComplaintData()}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+                <MyComplaintsSection currentUserEmail={currentUser.email} onShowBanner={showBanner} />
+              </div>
+            )}
+
+            {/* 8. MY INVOICES */}
             {activeSection === 'invoices' && (
               <div className="space-y-4">
                 <h2 className="text-lg font-black text-slate-900 pb-3 border-b border-slate-100">
@@ -1950,6 +2075,35 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* My Complaints modal + Delivered Order details modal */}
+      {complaintFormTarget &&
+        complaintConfig &&
+        (() => {
+          const formSnapshot = complaintSnapshots[complaintFormTarget.order.id] || complaintFormTarget.snapshot;
+          return (
+            <ComplaintFormModal
+              order={complaintFormTarget.order}
+              snapshot={formSnapshot}
+              config={complaintConfig}
+              serverClock={serverClock}
+              onClose={() => setComplaintFormTarget(null)}
+              onSubmitted={() => {
+                const orderNumber = complaintFormTarget.order.orderNumber;
+                setComplaintFormTarget(null);
+                showBanner(`Complaint registered against order ${orderNumber}. Track it in My Complaints.`, 'success');
+                void refreshComplaintData();
+              }}
+            />
+          );
+        })()}
+
+      {deliveredDetailsOrder && (
+        <DeliveredOrderDetailsModal
+          order={deliveredDetailsOrder}
+          onClose={() => setDeliveredDetailsOrder(null)}
+        />
       )}
 
       {/* Official GST Invoice Preview Modal */}

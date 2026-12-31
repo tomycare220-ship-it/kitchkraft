@@ -197,6 +197,26 @@ export const RecordActionConfirmModal: React.FC<RecordActionConfirmModalProps> =
 
         {/* Body */}
         <div className="p-5 space-y-4">
+          {/* Confirmation summary: record ID + reversibility (Module 7.2) */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 leading-relaxed text-slate-700 space-y-1" data-testid="record-delete-confirmation-summary">
+            <div className="text-[11px]">
+              <strong>Record ID:</strong>{' '}
+              <span className="font-mono font-bold text-slate-900" data-testid="record-delete-id">
+                {summary?.recordLabel || recordLabel || entityId}
+              </span>
+              {entityId && summary?.recordLabel ? (
+                <span className="text-slate-500"> &nbsp;(internal: <span className="font-mono">{entityId}</span>)</span>
+              ) : null}
+            </div>
+            <div className="text-[11px] text-slate-600" data-testid="record-delete-reversibility">
+              {selectedAction === 'delete'
+                ? 'Reversibility: PERMANENT — cannot be restored.'
+                : selectedAction === 'archive'
+                ? 'Reversibility: RESTORABLE — archived records can be restored by authorised staff.'
+                : 'Reversibility: RECORDED — original values and audit trail are preserved.'}
+            </div>
+          </div>
+
           {loadingLinks ? (
             <div className="py-6 flex items-center justify-center gap-2 text-slate-500">
               <Loader2 className="w-4 h-4 animate-spin text-[#0B2D5C]" />

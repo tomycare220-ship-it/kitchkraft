@@ -126,6 +126,20 @@ import {
   IndustrialMachinerySearchParams,
   IndustrialMachinerySearchResponse,
   UserActivityLogEntry,
+  ComplaintSettings,
+  ComplaintSettingsChangeEntry,
+  ComplaintRecord,
+  ComplaintAttachmentRecord,
+  ComplaintMessageRecord,
+  ComplaintInternalNoteRecord,
+  ComplaintAssignmentRecord,
+  ComplaintVerificationRecord,
+  ComplaintCustomerNotificationRecord,
+  ExchangeRecord,
+  ServiceRecord,
+  RefundRequestRecord,
+  RefundReceiptRecord,
+  RecordDeletionLogEntry,
 } from '../types/index.ts';
 import {
   DEFAULT_HEADING_ANIMATION_SETTINGS,
@@ -284,8 +298,10 @@ import {
 } from '../utils/recordManagement.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
 import { orderRealtimeHub } from './orderRealtime.ts';
-import { sendOrderStatusEmail } from './emailService.ts';
+import { sendOrderStatusEmail, sendSmtpMail, resolveSmtpConfig } from './emailService.ts';
 import { UserProfileService } from './userProfileService.ts';
+import { ComplaintService } from './complaintService.ts';
+import { normalizeComplaintSettings } from '../utils/complaintRules.ts';
 import {
   DEFAULT_CART_SETTINGS,
   DEFAULT_COUPONS,
@@ -471,6 +487,22 @@ export interface DatabaseSchema {
   inquiryEmailLogs?: InquiryEmailDeliveryLog[];
   iceCreamPageManager?: IceCreamPageManagerState;
   chefWelcomeManager?: ChefWelcomeManagerState;
+  // Complaints, resolutions, refund workflow & record governance
+  complaintSettings?: ComplaintSettings;
+  complaintSettingsHistory?: ComplaintSettingsChangeEntry[];
+  complaints?: ComplaintRecord[];
+  complaintAttachments?: ComplaintAttachmentRecord[];
+  complaintMessages?: ComplaintMessageRecord[];
+  complaintInternalNotes?: ComplaintInternalNoteRecord[];
+  complaintAssignments?: ComplaintAssignmentRecord[];
+  complaintVerifications?: ComplaintVerificationRecord[];
+  complaintNotifications?: ComplaintCustomerNotificationRecord[];
+  exchangeRecords?: ExchangeRecord[];
+  serviceRecords?: ServiceRecord[];
+  refundRequests?: RefundRequestRecord[];
+  refundReceipts?: RefundReceiptRecord[];
+  recordDeletionLogs?: RecordDeletionLogEntry[];
+  complaintSequence?: number;
 }
 
 // The data directory can be pointed at a persistent disk (e.g. a Render Disk mount) via
@@ -685,10 +717,10 @@ function getDefaultWebsiteCms(): WebsiteCmsState {
     seoKeywords:
       'commercial kitchen equipment, SS 304 cooking range, ice cream plant machinery, food truck fabrication, KitchKraft Industries, Bihar, Patna, Delhi',
     socialLinks: {
-      facebook: '',
-      instagram: '',
+      facebook: 'https://www.facebook.com/share/1FsRRqdUxd/',
+      instagram: 'https://www.instagram.com/kitchkraftindustries/',
       linkedin: '',
-      youtube: '',
+      youtube: 'https://youtube.com/@kitchkraftindustries',
       whatsapp: 'https://wa.me/919431892187',
     },
     banners: [],
@@ -786,6 +818,7 @@ class PersistentDatabase {
   public readonly centralPayments: CentralPaymentService;
   public readonly cinematicVideos: CinematicVideoService;
   public readonly userProfiles: UserProfileService;
+  public readonly complaints: ComplaintService;
 
   constructor() {
     this.data = this.getDefaultData();
@@ -883,6 +916,56 @@ class PersistentDatabase {
         await this.addAuditLog(actorName, actorRole, action, entityType, entityId, details);
       },
     });
+    this.complaints = new ComplaintService({
+      getData: () => this.data as any,
+      persist: () => this.persist(),
+      addAuditLog: (actorName, actorRole, action, entityType, entityId, details) =>
+        this.addAuditLog(actorName, actorRole, action, entityType, entityId, details),
+      processCentralRefund: (refundId, payload, actorName, actorRole) =>
+        this.centralPayments.processRefund(refundId, payload, actorName, actorRole),
+      findOrderTransaction: (order) =>
+        (this.data.centralPaymentTransactions || []).find(
+          (t) =>
+            (t.orderId && t.orderId === order.id) ||
+            (t.orderNumber && t.orderNumber === order.orderNumber) ||
+            (order.invoiceId && t.invoiceId === order.invoiceId)
+        ),
+      onComplaintEvent: (type, payload) => {
+        try {
+          const timestamp = new Date().toISOString();
+          if (type === 'complaint:updated' || type === 'complaint:notification') {
+            const complaint = (this.data.complaints || []).find((c) => c.id === payload.complaintId);
+            const order = this.data.orders.find((o) => o.id === payload.orderId);
+            orderRealtimeHub.broadcast({
+              type,
+              order: order ? { ...order } : undefined,
+              actorName: payload.actorName,
+              customerEmail: payload.customerEmail,
+              timestamp,
+              complaint: complaint ? { ...complaint } : undefined,
+            } as any);
+          } else if (type === 'refund:updated') {
+            orderRealtimeHub.broadcast({
+              type,
+              actorName: payload.actorName,
+              customerEmail: payload.customerEmail,
+              timestamp,
+            } as any);
+          }
+        } catch {
+          // Realtime is best-effort and must never fail the mutation
+        }
+      },
+      sendEmail: async ({ to, subject, text, html }) => {
+        const cfg = resolveSmtpConfig();
+        if (!cfg.configured) {
+          return { sent: false, error: `SMTP not configured (${cfg.missing.join(', ') || 'unknown'})` };
+        }
+        const res = await sendSmtpMail({ from: cfg.from, to, subject, text, html });
+        return res.sent ? { sent: true, messageId: res.messageId } : { sent: false, error: res.error };
+      },
+      attachmentsDir: path.join(DATA_DIR, 'uploads', 'complaints'),
+    });
   }
 
   private getDefaultData(): DatabaseSchema {
@@ -949,6 +1032,21 @@ class PersistentDatabase {
       testimonials: undefined,
       testimonialsSettings: { ...DEFAULT_TESTIMONIALS_DISPLAY_SETTINGS },
       userActivityLogs: [],
+      complaintSettings: normalizeComplaintSettings(undefined),
+      complaintSettingsHistory: [],
+      complaints: [],
+      complaintAttachments: [],
+      complaintMessages: [],
+      complaintInternalNotes: [],
+      complaintAssignments: [],
+      complaintVerifications: [],
+      complaintNotifications: [],
+      exchangeRecords: [],
+      serviceRecords: [],
+      refundRequests: [],
+      refundReceipts: [],
+      recordDeletionLogs: [],
+      complaintSequence: 0,
     };
   }
 
@@ -1315,6 +1413,7 @@ class PersistentDatabase {
         const ledgerRepair = this.runLedgerReconciliationOnBoot();
         await this.hydrateInvoiceQrCodesAndDefaultTemplate();
         await this.cinematicVideos.ensureInitialized();
+        this.complaints.ensureHydrated();
         await this.persist();
         if (
           ledgerRepair.reconciledOrders > 0 ||
@@ -3247,6 +3346,31 @@ class PersistentDatabase {
     const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
     if (!order) return null;
 
+    // ---- Delivered Order Lock (Module 1.1 / 6) ----
+    // Once an order is Delivered it becomes a read-only historical record: normal
+    // order-processing actions (status edits, re-dispatch, reopen) are locked so admin,
+    // sales manager and accounts cannot accidentally reopen a completed delivery
+    // workflow. Complaints operate independently through their own workflow.
+    if (order.orderStatus === 'Delivered' || order.deliveryStatus === 'Delivered' || order.deliveredAt) {
+      // Idempotent no-op: already Delivered, keep the original delivery timestamp untouched.
+      if (status === 'Delivered') {
+        return {
+          order,
+          statusEntry: {
+            id: `osh-${Date.now()}-noop`,
+            status: 'Delivered',
+            previousStatus: order.orderStatus,
+            updatedAt: order.deliveredAt || order.updatedAt || new Date().toISOString(),
+            updatedBy: order.deliveredBy || adminName,
+            note: 'Order already Delivered — delivery timestamp preserved.',
+          },
+        };
+      }
+      throw new Error(
+        `Order ${order.orderNumber} is Delivered and locked. Normal processing actions are disabled; register or manage complaints through the Complaint workflow.`
+      );
+    }
+
     const now = new Date().toISOString();
     const previousStatus = order.orderStatus;
     const cleanCourier = typeof options?.courier === 'string' ? options.courier.trim().slice(0, 120) : '';
@@ -3266,8 +3390,10 @@ class PersistentDatabase {
     } else if (status === 'Dispatched') {
       order.dispatchedAt = now;
     } else if (status === 'Delivered') {
-      order.deliveredAt = now;
+      // Record the ACTUAL delivery timestamp once (server clock — never client supplied).
+      order.deliveredAt = order.deliveredAt || now;
       order.deliveredBy = adminName;
+      order.deliveryLocked = true;
     }
 
     // Keep an explicit, independent delivery lifecycle in sync with the order
@@ -3280,6 +3406,7 @@ class PersistentDatabase {
       order.deliveryStatus = 'Delivered';
       order.deliveredAt = order.deliveredAt || now;
       order.deliveredBy = adminName;
+      order.deliveryLocked = true;
     } else if (status === 'Cancelled') {
       order.cancelledAt = now;
       order.cancelledBy = adminName;
@@ -15929,6 +16056,11 @@ class PersistentDatabase {
     const idx = this.data.orders.findIndex((o) => o.id === orderId);
     if (idx < 0) throw new Error('Order not found.');
     const prev = this.data.orders[idx];
+    if (prev.orderStatus === 'Delivered' || prev.deliveryStatus === 'Delivered' || prev.deliveredAt) {
+      throw new Error(
+        `Order ${prev.orderNumber} is Delivered and locked. Normal processing details cannot be modified; manage issues through the Complaint workflow.`
+      );
+    }
     const now = new Date().toISOString();
     const prevSnapshot = {
       fullName: prev.customer.fullName,
@@ -16019,6 +16151,11 @@ class PersistentDatabase {
   ): Promise<Order> {
     const order = this.data.orders.find((o) => o.id === orderId);
     if (!order) throw new Error('Order not found.');
+    if (order.orderStatus === 'Delivered' || order.deliveryStatus === 'Delivered' || order.deliveredAt) {
+      throw new Error(
+        `Order ${order.orderNumber} is Delivered and locked. It cannot be cancelled; register a complaint or use a permitted archive/delete action instead.`
+      );
+    }
     if (!reason || reason.trim().length < 4) {
       throw new Error('A valid cancellation reason (min 4 characters) is required to cancel an order.');
     }
@@ -16077,6 +16214,59 @@ class PersistentDatabase {
    *
    * Non-super-admin roles keep the existing invoice-linked guard (cancel instead).
    */
+  /**
+   * Customer "Delete order" — soft hide from the customer's own Order History only.
+   * The order + its finance/invoice/payment records are preserved for staff & audit.
+   */
+  public async hideOrderForCustomer(
+    orderId: string,
+    customerEmail: string,
+    actorName = 'Customer'
+  ): Promise<{ orderId: string; orderNumber: string; hiddenForCustomerAt: string }> {
+    const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+      throw new Error('Access denied for this order.');
+    }
+    const now = new Date().toISOString();
+    order.hiddenForCustomerAt = now;
+    order.updatedAt = now;
+    await this.addAuditLog(
+      actorName,
+      'customer',
+      'ORDER_HIDDEN_FOR_CUSTOMER',
+      'Order',
+      order.id,
+      `Customer removed order ${order.orderNumber} from their Order History (record kept for staff).`
+    );
+    await this.persist();
+    return { orderId: order.id, orderNumber: order.orderNumber, hiddenForCustomerAt: now };
+  }
+
+  public async restoreHiddenOrderForCustomer(
+    orderId: string,
+    customerEmail: string,
+    actorName = 'Customer'
+  ): Promise<{ orderId: string; orderNumber: string }> {
+    const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+      throw new Error('Access denied for this order.');
+    }
+    delete order.hiddenForCustomerAt;
+    order.updatedAt = new Date().toISOString();
+    await this.addAuditLog(
+      actorName,
+      'customer',
+      'ORDER_RESTORED_FOR_CUSTOMER',
+      'Order',
+      order.id,
+      `Customer restored order ${order.orderNumber} to their Order History.`
+    );
+    await this.persist();
+    return { orderId: order.id, orderNumber: order.orderNumber };
+  }
+
   public async deleteAdminOrder(
     orderId: string,
     reason = '',
@@ -16094,6 +16284,38 @@ class PersistentDatabase {
     if (idx < 0) throw new Error('Order not found.');
     const order = this.data.orders[idx];
     const isSuperAdmin = actorRole === 'super_admin' || actorRole === 'admin';
+
+    // ---- Financial & legal record protection (Module 7.2) ----
+    // A routine Delete must never erase GST invoices, payments, refunds or tax
+    // records. When the order has linked financial records, it must be archived /
+    // cancelled with an audit reason instead of silently hard-deleted. A deliberate
+    // `reason` is required to bypass this guard.
+    const hasLinkedComplaints = (this.data.complaints || []).some((c) => c.orderId === order.id && !c.archived);
+    const hasLinkedRefunds = (this.data.refundRequests || []).some((r) => r.orderId === order.id);
+    const hasLinkedPaymentHistory = Boolean(
+      order.invoiceId ||
+        order.invoiceNumber ||
+        (this.data.invoices || []).some((inv) => inv.orderId === order.id || ((inv as any).orderNumber && (inv as any).orderNumber === order.orderNumber)) ||
+        (this.data.centralPaymentTransactions || []).some((t) => t.orderId === order.id || (t.orderNumber && t.orderNumber === order.orderNumber)) ||
+        (this.data.paymentEntries || []).some(
+          (pe) =>
+            (pe.referenceType === 'Order' && (String(pe.referenceId || '') === order.id || String(pe.referenceNumber || '') === order.orderNumber)) ||
+            (pe.referenceType === 'Invoice' && (String(pe.referenceNumber || '') === String(order.invoiceNumber || '')))
+        )
+    );
+    if (hasLinkedPaymentHistory || hasLinkedRefunds || hasLinkedComplaints) {
+      if (!isSuperAdmin) {
+        throw new Error(
+          `Order ${order.orderNumber} is linked to protected financial or complaint records and cannot be deleted by your role. Use Archive / Cancel with a documented reason, or contact Super Admin.`
+        );
+      }
+      // Super Admin hard delete of financially-linked order requires explicit reason + audit log
+      if (!reason || reason.trim().length < 4) {
+        throw new Error(
+          `Order ${order.orderNumber} has linked invoice/payment/refund/complaint records. Enter a documented reason (min 4 characters) to proceed; original values and audit trails are preserved in Record History.`
+        );
+      }
+    }
 
     if (!isSuperAdmin) {
       const linkSummary = this.getRecordLinkSummary('order', orderId);

@@ -662,10 +662,12 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                   const nextStatus = getNextRecommendedOrderStatus(ord.orderStatus);
                   const emailCount = ord.emailNotifications?.length || 0;
                   const latestEmail = ord.emailNotifications?.[0];
+                  const isDeliveredLocked =
+                    ord.orderStatus === 'Delivered' || ord.deliveryStatus === 'Delivered' || Boolean(ord.deliveredAt);
                   const canCancelOrder =
                     canManageOrders &&
+                    !isDeliveredLocked &&
                     ord.orderStatus !== 'Cancelled' &&
-                    ord.orderStatus !== 'Delivered' &&
                     ord.orderStatus !== 'Refunded';
 
                   return (
@@ -767,7 +769,17 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
 
                       <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                          {canManageOrders && nextStatus && (
+                          {isDeliveredLocked && (
+                            <span
+                              className="px-2 py-1 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1"
+                              title="Delivered orders are locked historical records. Complaints are handled separately."
+                              data-testid={`order-delivered-lock-${ord.id}`}
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Delivered • Locked</span>
+                            </span>
+                          )}
+                          {canManageOrders && !isDeliveredLocked && nextStatus && (
                             <button
                               type="button"
                               onClick={() => openStatusModal(ord, nextStatus)}
@@ -793,6 +805,7 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
 
                           {canManageOrders && (
                             <>
+                              {!isDeliveredLocked && (
                               <button
                                 type="button"
                                 onClick={() => openEditDetailsModal(ord)}
@@ -802,6 +815,8 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                                 <Edit className="w-3 h-3" />
                                 <span>Edit</span>
                               </button>
+                              )}
+                              {!isDeliveredLocked && (
                               <button
                                 type="button"
                                 onClick={() => openStatusModal(ord)}
@@ -809,6 +824,7 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                               >
                                 Status
                               </button>
+                              )}
                             </>
                           )}
 

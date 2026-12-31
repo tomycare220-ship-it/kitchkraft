@@ -285,6 +285,15 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                   {connectionStatus.fromAddress}
                 </div>
               )}
+              {!connectionStatus?.configured && connectionStatus?.missingEnv && connectionStatus.missingEnv.length > 0 && (
+                <div className="text-[10px] text-amber-900 bg-amber-100/70 border border-amber-200 rounded-lg p-2 leading-relaxed" data-testid="inquiry-email-missing-env">
+                  <strong>Missing server env vars:</strong>{' '}
+                  <span className="font-mono">{connectionStatus.missingEnv.join(', ')}</span>. These are read only from the server
+                  environment (never from this panel). Add them to <span className="font-mono">.env</span> on the server
+                  {' '}(SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, SMTP_FROM) and reload the process, then click
+                  {' '}<strong>Send Test Email</strong> to verify.
+                </div>
+              )}
             </div>
           </div>
 
