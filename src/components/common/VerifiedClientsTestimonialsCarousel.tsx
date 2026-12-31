@@ -219,6 +219,12 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
     maxIndex,
   ]);
 
+  // Touch swipe refs (mobile) — declared BEFORE the early return so the hook order is
+  // identical on every render (otherwise React throws error #310 when the list
+  // transitions between empty and non-empty).
+  const touchStartX = React.useRef<number | null>(null);
+  const touchDeltaX = React.useRef<number>(0);
+
   if (visibleItems.length === 0) {
     return null;
   }
@@ -234,9 +240,6 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
   const totalStops = maxIndex + 1;
   const shiftPercent = (currentIndex * 100) / cardsPerView;
 
-  // Touch swipe support (mobile)
-  const touchStartX = React.useRef<number | null>(null);
-  const touchDeltaX = React.useRef<number>(0);
   const onTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0]?.clientX ?? null;
     touchDeltaX.current = 0;
