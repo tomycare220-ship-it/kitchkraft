@@ -68,9 +68,10 @@ test('buildInquiryNotificationEmail formats exact subject, includes all fields, 
 
   assert.equal(
     payload.subject,
-    'NEW WEBSITE INQUIRY – KITCHKRAFT – Rohan <script>alert(1)</script> Verma'
+    'New Product Enquiry – Kitchkraft – Commercial Kitchen Ranges & Refrigeration'
   );
   assert.equal(payload.replyTo, 'rohan@grandhotel.in');
+  assert.ok(payload.bodyText.includes('Quantity: —'), 'quantity row present even when omitted');
 
   // Verify HTML escaping prevents script/HTML injection
   assert.ok(!payload.bodyHtml.includes('<script>'));
@@ -91,6 +92,36 @@ test('buildInquiryNotificationEmail formats exact subject, includes all fields, 
   assert.ok(payload.bodyText.includes('Email Address: rohan@grandhotel.in'));
   assert.ok(payload.bodyText.includes('Company / Business Name: Grand Heritage Hotel & Suites'));
   assert.ok(payload.bodyText.includes('Need 4-burner range'));
+});
+
+test('buildInquiryNotificationEmail uses the standard subject when no product is given and includes quantity', () => {
+  const payload = buildInquiryNotificationEmail({
+    inquiry: {
+      inquiryId: 'lead-2026-102',
+      customerName: 'Sita Devi',
+      phone: '9876543210',
+      email: 'sita@example.com',
+      quantity: '3 units',
+      message: 'Need three units.',
+      submittedAt: '2026-06-15T10:30:00.000Z',
+    },
+  });
+  assert.equal(payload.subject, 'New Product Enquiry – Kitchkraft');
+  assert.ok(payload.bodyText.includes('Quantity: 3 units'));
+  assert.ok(payload.bodyHtml.includes('3 units'));
+
+  const withProduct = buildInquiryNotificationEmail({
+    inquiry: {
+      inquiryId: 'lead-2026-103',
+      customerName: 'Sita Devi',
+      phone: '9876543210',
+      email: 'sita@example.com',
+      productOrService: 'Four Burner Range',
+      message: 'Price please.',
+      submittedAt: '2026-06-15T10:30:00.000Z',
+    },
+  });
+  assert.equal(withProduct.subject, 'New Product Enquiry – Kitchkraft – Four Burner Range');
 });
 
 test('buildTestInquiryEmail includes recipient and actor info', () => {

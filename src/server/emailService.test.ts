@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import {
+  buildInquiryCustomerConfirmationEmail,
   classifySmtpError,
+  extractEmailAddress,
   getEmailConnectionStatus,
+  getSmtpDiagnostics,
   resolveSmtpConfig,
   sendCustomerPasswordResetEmail,
   sendInquiryNotificationEmail,
@@ -105,6 +108,9 @@ test('emailService never fakes delivery when SMTP credentials are not configured
     });
     assert.equal(res.sent, false);
     assert.ok(res.error && res.error.includes('SMTP'));
+    // Actionable classification so the API + UI can state exactly why email did not send
+    assert.equal(res.errorCode, 'smtp_not_configured');
+    assert.equal(res.retryable, false);
 
     const reset = await sendCustomerPasswordResetEmail({
       recipientEmail: 'buyer@example.com',
@@ -187,6 +193,133 @@ test('classifySmtpError maps transport errors to short actionable codes', () => 
   assert.equal(classifySmtpError({ message: 'mystery' }), 'smtp_send_failed');
   assert.equal(classifySmtpError({ code: 'SMTP (Not Configured)' }), 'smtp_not_configured');
   assert.equal(classifySmtpError({ message: 'Backend SMTP is not configured' }), 'smtp_not_configured');
+});
+
+test('sendInquiryNotificationEmail marks invalid recipient as non-retryable with an errorCode', async () => {
+  const prevHost = process.env.SMTP_HOST;
+  const prevUser = process.env.SMTP_USER;
+  const prevPass = process.env.SMTP_PASS;
+  const prevAllow = process.env.SMTP_ALLOW_NO_AUTH;
+  process.env.SMTP_HOST = '127.0.0.1';
+  process.env.SMTP_USER = 'user';
+  process.env.SMTP_PASS = 'pass';
+  delete process.env.SMTP_ALLOW_NO_AUTH;
+  try {
+    const res = await sendInquiryNotificationEmail({
+      recipientEmail: 'not-an-email',
+      inquiry: {
+        inquiryId: 'lead-bad-rcpt',
+        customerName: 'Buyer',
+        phone: '9999988888',
+        email: 'buyer@example.com',
+        message: 'Need a range',
+        submittedAt: new Date().toISOString(),
+      },
+    });
+    assert.equal(res.sent, false);
+    assert.equal(res.errorCode, 'smtp_invalid_recipient');
+    assert.equal(res.retryable, false);
+  } finally {
+    if (prevHost !== undefined) process.env.SMTP_HOST = prevHost; else delete process.env.SMTP_HOST;
+    if (prevUser !== undefined) process.env.SMTP_USER = prevUser; else delete process.env.SMTP_USER;
+    if (prevPass !== undefined) process.env.SMTP_PASS = prevPass; else delete process.env.SMTP_PASS;
+    if (prevAllow !== undefined) process.env.SMTP_ALLOW_NO_AUTH = prevAllow; else delete process.env.SMTP_ALLOW_NO_AUTH;
+  }
+});
+
+test('sendInquiryNotificationEmail flags connection failures as retryable', async () => {
+  const prevHost = process.env.SMTP_HOST;
+  const prevPort = process.env.SMTP_PORT;
+  const prevSecure = process.env.SMTP_SECURE;
+  const prevUser = process.env.SMTP_USER;
+  const prevPass = process.env.SMTP_PASS;
+  const prevAllow = process.env.SMTP_ALLOW_NO_AUTH;
+  // Reserve an unused port, then close the listener so connecting yields ECONNREFUSED.
+  const probe = await new Promise<number>((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as net.AddressInfo).port;
+      s.close(() => resolve(port));
+    });
+  });
+  process.env.SMTP_HOST = '127.0.0.1';
+  process.env.SMTP_PORT = String(probe);
+  process.env.SMTP_SECURE = 'false';
+  process.env.SMTP_USER = 'user';
+  process.env.SMTP_PASS = 'pass';
+  delete process.env.SMTP_ALLOW_NO_AUTH;
+  try {
+    const res = await sendInquiryNotificationEmail({
+      recipientEmail: 'kitchkraftindustries@gmail.com',
+      inquiry: {
+        inquiryId: 'lead-refused',
+        customerName: 'Buyer',
+        phone: '9999988888',
+        email: 'buyer@example.com',
+        message: 'Need a range',
+        submittedAt: new Date().toISOString(),
+      },
+    });
+    assert.equal(res.sent, false);
+    assert.equal(res.retryable, true);
+    assert.ok(res.errorCode && res.errorCode !== 'smtp_not_configured');
+  } finally {
+    if (prevHost !== undefined) process.env.SMTP_HOST = prevHost; else delete process.env.SMTP_HOST;
+    if (prevPort !== undefined) process.env.SMTP_PORT = prevPort; else delete process.env.SMTP_PORT;
+    if (prevSecure !== undefined) process.env.SMTP_SECURE = prevSecure; else delete process.env.SMTP_SECURE;
+    if (prevUser !== undefined) process.env.SMTP_USER = prevUser; else delete process.env.SMTP_USER;
+    if (prevPass !== undefined) process.env.SMTP_PASS = prevPass; else delete process.env.SMTP_PASS;
+    if (prevAllow !== undefined) process.env.SMTP_ALLOW_NO_AUTH = prevAllow; else delete process.env.SMTP_ALLOW_NO_AUTH;
+  }
+});
+
+test('buildInquiryCustomerConfirmationEmail contains the required thank-you message and enquiry details', () => {
+  const mail = buildInquiryCustomerConfirmationEmail({
+    inquiry: {
+      inquiryId: 'lead-2026-500',
+      customerName: 'Neha Gupta',
+      phone: '9876543210',
+      email: 'neha@example.com',
+      productOrService: 'Four Burner Range',
+      quantity: '2 units',
+      message: 'Please share price.\nThanks',
+      submittedAt: '2026-06-15T10:30:00.000Z',
+    },
+  });
+  assert.ok(mail.subject.startsWith('Thank you for your enquiry'));
+  assert.ok(mail.bodyText.includes('Thank you for contacting Kitchkraft. Our team will get back to you shortly.'));
+  assert.ok(mail.bodyHtml.includes('Thank you for contacting Kitchkraft. Our team will get back to you shortly.'));
+  assert.ok(mail.bodyText.includes('lead-2026-500'));
+  assert.ok(mail.bodyText.includes('Quantity: 2 units'));
+  assert.ok(mail.bodyHtml.includes('Neha Gupta'));
+});
+
+test('extractEmailAddress handles display-name and bare addresses', () => {
+  assert.equal(extractEmailAddress('KitchKraft Industries <info@kitchkraft.in>'), 'info@kitchkraft.in');
+  assert.equal(extractEmailAddress('INFO@KITCHKRAFT.IN'), 'info@kitchkraft.in');
+  assert.equal(extractEmailAddress(''), '');
+});
+
+test('getSmtpDiagnostics flags From/User domain mismatch and placeholder-looking passwords', () => {
+  const prev = { ...process.env };
+  try {
+    process.env.SMTP_HOST = 'smtp.titan.email';
+    process.env.SMTP_USER = 'info@kitchkraft.in';
+    process.env.SMTP_PASS = 'ABcd@#12';
+    process.env.SMTP_FROM = 'KitchKraft Industries <kitchkraftindustries@gmail.com>';
+    const d = getSmtpDiagnostics();
+    assert.equal(d.configured, true);
+    assert.equal(d.fromMatchesUser, false);
+    assert.equal(d.fromDomainMismatch, true);
+    assert.ok(d.warnings.some((w) => /different domain/i.test(w)));
+    assert.ok(d.warnings.some((w) => /sample value/i.test(w)));
+    assert.ok(!JSON.stringify(d).includes('ABcd@#12'), 'diagnostics must never include the password');
+  } finally {
+    for (const k of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM']) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  }
 });
 
 test('emailService delivers real SMTP email over TCP to dynamic recipient and test endpoint', async () => {

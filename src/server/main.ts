@@ -13,7 +13,7 @@ import {
   getRequiredPermissionsForRecordAction,
   RecordEntityType,
 } from '../utils/recordManagement';
-import { EmployeePermission, EmployeeRole, Product, WebsitePageKey } from '../types';
+import { EmployeePermission, EmployeeRole, InquiryEmailPayloadSnapshot, Product, WebsitePageKey } from '../types';
 import { isProductPubliclyVisible, stripRestrictedProductFields } from '../utils/productCatalog';
 import { WEBSITE_PAGE_META, isValidWebsitePageKey } from '../utils/websitePages';
 import {
@@ -33,6 +33,7 @@ function loadUsersModule(): Promise<UsersModule> {
   return usersModulePromise;
 }
 import { orderRealtimeHub } from './orderRealtime.ts';
+import { registerComplaintRoutes } from './complaintRoutes.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
 import { isValidUTR } from '../utils/payment-rules.ts';
 import { CINEMATIC_VIDEOS_DIR } from './cinematicVideoService.ts';
@@ -40,11 +41,12 @@ import { isValidCinematicPageKey } from '../utils/cinematicVideos.ts';
 import { PROFILE_PHOTOS_DIR } from './userProfileService.ts';
 import { canSessionAccessAdminProfiles } from '../utils/profileManagement.ts';
 import {
-  classifySmtpError,
   getEmailConnectionStatus,
+  getSmtpDiagnostics,
   isInquiryEmailTransportConfigured,
   resolveSmtpConfig,
   sendCustomerPasswordResetEmail,
+  sendInquiryCustomerConfirmationEmail,
   sendInquiryNotificationEmail,
   sendTestInquiryNotificationEmail,
 } from './emailService.ts';
@@ -54,6 +56,7 @@ import {
 } from '../utils/inquiryEmail.ts';
 import {
   buildInquiryDedupeKey,
+  checkHoneypot,
   isDuplicateRecentLead,
   validateInquirySubmission,
 } from '../utils/inquiryValidation.ts';
@@ -1022,16 +1025,38 @@ app.get('/api/inquiries/email-status', (_req, res) => {
   const status = getEmailConnectionStatus(db.getSettings());
   const smtp = resolveSmtpConfig();
   const recipient = db.getInquiryEmailSettings();
+  const envRecipientCheck = validateRecipientEmail(process.env.KITCHKRAFT_ENQUIRY_TO || '');
+  const effectiveRecipient = envRecipientCheck.valid ? envRecipientCheck.normalized : recipient.recipientEmail;
+  const lastLogs = db.getInquiryEmailLogs(10).filter((l) => !l.isTest);
+  const lastLog = lastLogs[0];
+  const diag = getSmtpDiagnostics();
   res.json({
     configured: status.configured,
     provider: status.provider,
     host: status.host || null,
     port: status.port,
+    secure: smtp.secure,
     statusLabel: status.statusLabel,
+    detail: status.detail,
     // Names of missing env vars only — never values or credentials.
     missingEnv: smtp.missing,
+    // Non-secret configuration diagnostics so an operator can spot a sender mismatch
+    // or an obvious placeholder password without ever seeing the password itself.
+    senderAddress: diag.from,
+    loginAddress: diag.user,
+    fromMatchesUser: diag.fromMatchesUser,
+    configWarnings: diag.warnings,
     notificationsEnabled: recipient.enabled,
-    recipientEmail: recipient.recipientEmail,
+    recipientEmail: effectiveRecipient,
+    lastDelivery: lastLog
+      ? {
+          inquiryId: lastLog.inquiryId,
+          status: lastLog.status,
+          attempts: lastLog.attempts,
+          lastAttemptAt: lastLog.lastAttemptAt,
+          error: lastLog.error || null,
+        }
+      : null,
   });
 });
 
@@ -1640,8 +1665,13 @@ app.get('/api/orders', requireAuthenticatedUser, (req, res) => {
 
   const canViewAll = isEmployeeSession(session) && hasEmployeePermission(session, 'orders.view');
   if (!canViewAll) {
-    // Customer can ONLY access their own orders
-    orders = orders.filter((o) => o.customer.email.toLowerCase() === String(session.email || '').toLowerCase());
+    // Customer can ONLY access their own orders; orders they chose to "Remove from
+    // My Orders" stay hidden here (staff still see them; the record is preserved).
+    orders = orders.filter(
+      (o) =>
+        o.customer.email.toLowerCase() === String(session.email || '').toLowerCase() &&
+        !o.hiddenForCustomerAt
+    );
     res.json(orders);
     return;
   }
@@ -3350,6 +3380,80 @@ app.post('/api/orders/:id/cancel', requirePermission('orders.manage'), async (re
   }
 });
 
+// Customer: "Delete order" from their own Order History — soft hide only (the record,
+// invoice and payment data stay intact for staff/audit). Owner-only.
+app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (isEmployeeSession(session)) {
+      // Staff should use the admin delete path (DELETE /api/orders/:id).
+      res.status(400).json({ error: 'Use the admin order deletion for staff accounts.' });
+      return;
+    }
+    const cmpSettings = db.complaints.getSettings();
+    if (!cmpSettings.customerDeletionPermissions.allowCustomerHideOrders || !cmpSettings.deletionPermissions.allowCustomerHide) {
+      res.status(403).json({ error: 'Archiving orders from your Order History is currently disabled by the administrator.' });
+      return;
+    }
+    const targetOrder = db.getOrderById(req.params.id);
+    if (!targetOrder) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (String(targetOrder.customer?.email || '').toLowerCase() !== String(session.email || '').toLowerCase()) {
+      res.status(403).json({ error: 'Access denied for this order.' });
+      return;
+    }
+    // Customers cannot remove an order from history while an active complaint is open on it.
+    const activeComplaint = db.complaints
+      .listComplaintsForCustomer(session.email || '')
+      .some((c) => c.orderId === targetOrder.id && !['resolved', 'rejected', 'closed'].includes(c.status));
+    if (activeComplaint) {
+      res.status(409).json({
+        error: 'This order has an active complaint. Evidence must be preserved until the complaint is resolved or closed.',
+      });
+      return;
+    }
+    const result = await db.hideOrderForCustomer(
+      req.params.id,
+      String(session.email || ''),
+      session.name || 'Customer'
+    );
+    await db.complaints.logDeletion({
+      entityType: 'order',
+      entityId: result.orderId,
+      recordLabel: result.orderNumber,
+      action: 'hide',
+      actorId: String(session.userId || session.id || ''),
+      actorName: session.name || 'Customer',
+      actorRole: 'customer',
+      reason: 'Customer archived order from Order History (soft hide — record preserved)',
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not remove the order.' });
+  }
+});
+
+// Customer: restore a previously hidden order back into their Order History.
+app.post('/api/orders/:id/customer/restore', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (isEmployeeSession(session)) {
+      res.status(400).json({ error: 'Use the admin route for staff accounts.' });
+      return;
+    }
+    const result = await db.restoreHiddenOrderForCustomer(
+      req.params.id,
+      String(session.email || ''),
+      session.name || 'Customer'
+    );
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not restore the order.' });
+  }
+});
+
 // Permanently delete a sales order (hard delete).
 // SUPER_ADMIN may delete ANY order in ANY status (Pending Payment, Payment Submitted,
 // Confirmed, Processing, Dispatched, Delivered, Cancelled, Failed…) — dependent records
@@ -4460,11 +4564,26 @@ app.post('/api/customer/addresses', requireAuthenticatedUser, async (req, res) =
 app.delete('/api/customer/addresses/:id', requireAuthenticatedUser, async (req, res) => {
   try {
     const session = (req as any).authSession;
+    const cmpSettings = db.complaints.getSettings();
+    if (!cmpSettings.customerDeletionPermissions.allowCustomerDeleteAddresses) {
+      res.status(403).json({ error: 'Deleting saved addresses is currently disabled by the administrator.' });
+      return;
+    }
     const addresses = await db.deleteCustomerAddress(session.userId, req.params.id);
     if (!addresses) {
       res.status(404).json({ error: 'Customer account not found.' });
       return;
     }
+    await db.complaints.logDeletion({
+      entityType: 'customer_address',
+      entityId: req.params.id,
+      recordLabel: req.params.id,
+      action: 'soft_delete',
+      actorId: String(session.userId || session.id || ''),
+      actorName: session.name || 'Customer',
+      actorRole: 'customer',
+      reason: 'Customer deleted a saved address (personal record)',
+    });
     res.json({ success: true, addresses });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -4880,7 +4999,11 @@ function scheduleInquiryEmailAutoRetry(
         console.info('[InquiryEmail] Auto-retry delivered enquiry email log=' + logId + ' messageId=' + result.messageId);
       } else {
         console.warn('[InquiryEmail] Auto-retry attempt ' + (attemptIndex + 1) + ' failed log=' + logId + ': ' + (result.error || '').slice(0, 160));
-        scheduleInquiryEmailAutoRetry(logId, payload, recipientEmail, websiteSettings, attemptIndex + 1);
+        // Only schedule another automatic attempt for TRANSIENT failures (never for an
+        // invalid recipient, auth failure or misconfiguration — those need operator action).
+        if (result.retryable !== false) {
+          scheduleInquiryEmailAutoRetry(logId, payload, recipientEmail, websiteSettings, attemptIndex + 1);
+        }
       }
     } catch (e: any) {
       console.error('[InquiryEmail] Auto-retry crashed:', e?.message || e);
@@ -4897,8 +5020,184 @@ function pruneInquiryDedupeCache(now: number): void {
   }
 }
 
+type InquiryEmailMeta = {
+  status: 'sent' | 'failed' | 'disabled';
+  logId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  retryable?: boolean;
+  retryScheduled?: boolean;
+  recipientEmail?: string;
+  /** Status of the courtesy confirmation email sent to the customer. */
+  customerConfirmation?: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string };
+};
+
+/**
+ * Shared enquiry-email dispatch used by every public enquiry endpoint
+ * (/api/inquiries, /api/ice-cream-plant/inquiry, /api/planner/quotation).
+ * The lead is already persisted by the caller; this only handles email + logging and
+ * never throws — it returns the honest delivery outcome for the UI to display.
+ */
+async function dispatchInquiryNotificationEmail(params: {
+  inquiryId: string;
+  snapshot: InquiryEmailPayloadSnapshot;
+  sourceLabel?: string;
+}): Promise<InquiryEmailMeta> {
+  try {
+    const inquiryEmailSettings = db.getInquiryEmailSettings();
+    const websiteSettings = db.getSettings();
+    const envRecipientCheck = validateRecipientEmail(process.env.KITCHKRAFT_ENQUIRY_TO || '');
+    const recipientEmail = envRecipientCheck.valid
+      ? envRecipientCheck.normalized
+      : validateRecipientEmail(inquiryEmailSettings.recipientEmail).valid
+      ? inquiryEmailSettings.recipientEmail
+      : REQUIRED_INQUIRY_RECIPIENT;
+
+    if (!inquiryEmailSettings.enabled) {
+      const nowIso = new Date().toISOString();
+      const logRecord = await db.recordInquiryEmailLog({
+        inquiryId: params.inquiryId,
+        customerName: params.snapshot.customerName,
+        customerEmail: params.snapshot.email,
+        customerPhone: params.snapshot.phone,
+        recipientEmail,
+        subject: `New Product Enquiry – Kitchkraft – ${params.snapshot.customerName}`,
+        status: 'disabled',
+        provider: 'Notifications Disabled',
+        error: 'Automatic inquiry email notifications are currently disabled in Super Admin settings.',
+        attempts: 0,
+        isTest: false,
+        createdAt: nowIso,
+        lastAttemptAt: nowIso,
+        triggeredBy: params.sourceLabel || 'Automatic (Website Inquiry)',
+        payloadSnapshot: params.snapshot,
+      });
+      return { status: 'disabled', logId: logRecord.id, recipientEmail };
+    }
+
+    if (!isInquiryEmailTransportConfigured()) {
+      console.error(
+        '[InquiryEmail] SMTP is not configured on this server — set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM. Enquiry was saved (ID ' +
+          params.inquiryId +
+          ').'
+      );
+    }
+    const sendResult = await sendInquiryNotificationEmail({
+      inquiry: params.snapshot,
+      recipientEmail,
+      settings: websiteSettings,
+    });
+    const nowIso = new Date().toISOString();
+    const logRecord = await db.recordInquiryEmailLog({
+      inquiryId: params.inquiryId,
+      customerName: params.snapshot.customerName,
+      customerEmail: params.snapshot.email,
+      customerPhone: params.snapshot.phone,
+      recipientEmail: sendResult.recipientEmail || recipientEmail,
+      subject: sendResult.subject,
+      status: sendResult.sent ? 'sent' : 'failed',
+      provider: sendResult.provider,
+      messageId: sendResult.messageId,
+      error: sendResult.error,
+      attempts: 1,
+      isTest: false,
+      createdAt: nowIso,
+      lastAttemptAt: nowIso,
+      sentAt: sendResult.sent ? nowIso : undefined,
+      triggeredBy: params.sourceLabel || 'Automatic (Website Inquiry)',
+      payloadSnapshot: params.snapshot,
+    });
+    const meta: InquiryEmailMeta = {
+      status: logRecord.status,
+      logId: logRecord.id,
+      errorCode: sendResult.sent ? undefined : (sendResult.errorCode || 'smtp_send_failed'),
+      errorMessage: sendResult.sent ? undefined : (sendResult.error || 'Email delivery failed.'),
+      retryable: sendResult.sent ? undefined : sendResult.retryable !== false,
+      recipientEmail: sendResult.recipientEmail || recipientEmail,
+    };
+    if (!sendResult.sent) {
+      const diag = getSmtpDiagnostics();
+      // Secret-safe diagnostic: never prints SMTP_PASS. The code + relay response tell the
+      // operator exactly what to fix (auth vs network vs sender mismatch).
+      console.error(
+        '[InquiryEmail] Delivery failed for lead ' +
+          params.inquiryId +
+          ' | code=' +
+          (sendResult.errorCode || 'smtp_send_failed') +
+          ' | host=' +
+          diag.host +
+          ':' +
+          diag.port +
+          ' | relay=' +
+          (sendResult.error || 'unknown error').slice(0, 220) +
+          (diag.warnings.length ? ' | warnings=' + diag.warnings.join(' ; ') : '')
+      );
+      if (
+        isInquiryEmailTransportConfigured() &&
+        sendResult.provider !== 'SMTP (Not Configured)' &&
+        sendResult.retryable !== false
+      ) {
+        scheduleInquiryEmailAutoRetry(logRecord.id, params.snapshot, recipientEmail, websiteSettings);
+        meta.retryScheduled = true;
+      }
+    }
+
+    // Customer confirmation email. This is a courtesy copy to the customer and is
+    // tracked separately so a customer-side bounce never masks the admin delivery.
+    let customerConfirmation: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string } = {
+      status: 'skipped',
+    };
+    if (sendResult.sent && params.snapshot.email) {
+      try {
+        const confirmation = await sendInquiryCustomerConfirmationEmail({
+          inquiry: params.snapshot,
+          settings: websiteSettings,
+        });
+        customerConfirmation = {
+          status: confirmation.sent ? 'sent' : 'failed',
+          errorCode: confirmation.sent ? undefined : confirmation.errorCode,
+        };
+        if (!confirmation.sent) {
+          console.warn(
+            '[InquiryEmail] Customer confirmation failed for lead ' +
+              params.inquiryId +
+              ' | code=' +
+              (confirmation.errorCode || 'smtp_send_failed') +
+              ' | ' +
+              (confirmation.error || '').slice(0, 180)
+          );
+        }
+      } catch (confErr: any) {
+        customerConfirmation = { status: 'failed', errorCode: 'smtp_dispatch_exception' };
+        console.error('[InquiryEmail] Customer confirmation crashed:', confErr?.message || confErr);
+      }
+    }
+    meta.customerConfirmation = customerConfirmation;
+    return meta;
+  } catch (notifyErr: any) {
+    console.error('[InquiryEmail] Unexpected error while dispatching notification:', notifyErr?.message || notifyErr);
+    return {
+      status: 'failed',
+      errorCode: 'smtp_dispatch_exception',
+      errorMessage: notifyErr?.message || 'Unexpected email dispatch error.',
+      retryable: false,
+    };
+  }
+}
+
 app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
   try {
+    // Honeypot spam guard: a hidden field real users never see. If a bot fills it, we
+    // answer with a generic 400 rejected response and never create a lead or send email.
+    if (checkHoneypot(req.body || {}).spam) {
+      console.warn('[Inquiry] Honeypot triggered — likely spam submission rejected.');
+      res.status(400).json({
+        error: 'Your enquiry could not be accepted. Please check the details and try again.',
+        spam: true,
+      });
+      return;
+    }
+
     const validation = validateInquirySubmission(req.body || {});
     if (!validation.valid || !validation.value) {
       res.status(400).json({
@@ -4945,8 +5244,8 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
     } catch {
       // Never let the duplicate check break a real enquiry.
     }
-    inquiryDedupeCache.set(dedupeKey, nowMs);
-
+    // NOTE: the in-memory dedupe key is only stamped AFTER the lead is saved successfully
+    // (see below). Stamping it here would block a genuine retry if the save threw.
     const lead = await db.saveCRMLead({
       title:
         input.source === 'Custom Fabrication Enquiry'
@@ -4961,23 +5260,29 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
       productId: input.productId,
       productName: input.productName,
       estimatedBudget: input.estimatedBudget,
-      requirements: input.message,
+      requirements: input.quantity ? `Quantity: ${input.quantity} | ${input.message}` : input.message,
       stage: 'New',
     }, input.name || 'Website Visitor');
 
+    // Mark this exact enquiry as seen so a rapid double-click / network retry gets the
+    // 409 duplicate response and never creates a second lead.
+    inquiryDedupeCache.set(dedupeKey, Date.now());
+
+    // The database save is the authoritative outcome for the customer-facing confirmation.
+    // Email delivery is tracked and reported separately (never mixed into "saved").
+    let dbSaveMeta: { status: 'saved'; leadId: string; savedAt: string } = {
+      status: 'saved',
+      leadId: lead.id,
+      savedAt: lead.createdAt || new Date().toISOString(),
+    };
+
     // Automatic Email Notification. The enquiry is already saved safely, so an email
     // failure never loses the lead — it is logged and reported honestly to the UI.
-    let emailNotificationMeta: {
-      status: 'sent' | 'failed' | 'disabled';
-      logId?: string;
-      errorCode?: string;
-      recipientEmail?: string;
-    } = { status: 'disabled' };
-    try {
-      const inquiryEmailSettings = db.getInquiryEmailSettings();
-      const websiteSettings = db.getSettings();
-      const submittedAt = lead.createdAt || new Date().toISOString();
-      const payloadSnapshot = {
+    const submittedAt = lead.createdAt || new Date().toISOString();
+    const emailNotificationMeta: InquiryEmailMeta = await dispatchInquiryNotificationEmail({
+      inquiryId: lead.id,
+      sourceLabel: 'Automatic (Website Inquiry)',
+      snapshot: {
         inquiryId: lead.id,
         customerName: input.name,
         phone: input.phone,
@@ -4989,105 +5294,27 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
         message: input.message,
         submittedAt,
         source: lead.source || 'Website Inquiry',
-      };
+        quantity: input.quantity || undefined,
+      },
+    });
 
-      // Always deliver to the official KitchKraft enquiry mailbox. The Super Admin setting
-      // can customise the address, but a blank/mis-set value must never break delivery.
-      const recipientEmail = validateRecipientEmail(inquiryEmailSettings.recipientEmail).valid
-        ? inquiryEmailSettings.recipientEmail
-        : REQUIRED_INQUIRY_RECIPIENT;
-
-      if (inquiryEmailSettings.enabled) {
-        if (!isInquiryEmailTransportConfigured()) {
-          console.error(
-            '[InquiryEmail] SMTP is not configured on this server — set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM. Enquiry was saved (ID ' +
-              lead.id +
-              ').'
-          );
-        }
-        const sendResult = await sendInquiryNotificationEmail({
-          inquiry: payloadSnapshot,
-          recipientEmail,
-          settings: websiteSettings,
-        });
-        const nowIso = new Date().toISOString();
-        const logRecord = await db.recordInquiryEmailLog({
-          inquiryId: lead.id,
-          customerName: payloadSnapshot.customerName,
-          customerEmail: payloadSnapshot.email,
-          customerPhone: payloadSnapshot.phone,
-          recipientEmail: sendResult.recipientEmail || recipientEmail,
-          subject: sendResult.subject,
-          status: sendResult.sent ? 'sent' : 'failed',
-          provider: sendResult.provider,
-          messageId: sendResult.messageId,
-          error: sendResult.error,
-          attempts: 1,
-          isTest: false,
-          createdAt: nowIso,
-          lastAttemptAt: nowIso,
-          sentAt: sendResult.sent ? nowIso : undefined,
-          triggeredBy: 'Automatic (Website Inquiry)',
-          payloadSnapshot,
-        });
-        emailNotificationMeta = {
-          status: logRecord.status,
-          logId: logRecord.id,
-          errorCode: sendResult.sent
-            ? undefined
-            : sendResult.provider === 'SMTP (Not Configured)'
-            ? 'smtp_not_configured'
-            : classifySmtpError({ code: sendResult.provider }),
-          recipientEmail: sendResult.recipientEmail || recipientEmail,
-        };
-        if (!sendResult.sent) {
-          console.error('[InquiryEmail] Delivery failed for lead ' + lead.id + ': ' + (sendResult.error || 'unknown error'));
-          // Safe automatic retry for transient failures when SMTP is configured (max 2
-          // extra attempts, never for smtp_not_configured/auth). Duplicate protection:
-          // only retries the same log record and marks it sent once delivered.
-          if (isInquiryEmailTransportConfigured() && sendResult.provider !== 'SMTP (Not Configured)') {
-            scheduleInquiryEmailAutoRetry(logRecord.id, payloadSnapshot, recipientEmail, websiteSettings);
-          }
-        }
-      } else {
-        const nowIso = new Date().toISOString();
-        const logRecord = await db.recordInquiryEmailLog({
-          inquiryId: lead.id,
-          customerName: payloadSnapshot.customerName,
-          customerEmail: payloadSnapshot.email,
-          customerPhone: payloadSnapshot.phone,
-          recipientEmail,
-          subject: `NEW WEBSITE INQUIRY – KITCHKRAFT – ${payloadSnapshot.customerName}`,
-          status: 'disabled',
-          provider: 'Notifications Disabled',
-          error: 'Automatic inquiry email notifications are currently disabled in Super Admin settings.',
-          attempts: 0,
-          isTest: false,
-          createdAt: nowIso,
-          lastAttemptAt: nowIso,
-          triggeredBy: 'Automatic (Website Inquiry)',
-          payloadSnapshot,
-        });
-        emailNotificationMeta = {
-          status: 'disabled',
-          logId: logRecord.id,
-          recipientEmail,
-        };
-      }
-    } catch (notifyErr: any) {
-      console.error('[InquiryEmail] Unexpected error while dispatching notification:', notifyErr?.message || notifyErr);
-      emailNotificationMeta = { status: 'failed' };
-    }
+    // Customer-facing message states BOTH outcomes clearly and separately.
+    const emailNote =
+      emailNotificationMeta.status === 'sent'
+        ? 'An email notification has been sent to the KitchKraft sales team.'
+        : emailNotificationMeta.status === 'disabled'
+        ? 'Automatic email notification is currently turned off, but your enquiry is visible to our sales team.'
+        : 'Your enquiry is saved and visible to our sales team. The automatic email notification could not be delivered right now' +
+          (emailNotificationMeta.retryable ? ' — a retry has been scheduled automatically.' : '.');
 
     res.json({
       success: true,
       leadId: lead.id,
       lead,
+      dbSave: dbSaveMeta,
       emailNotification: emailNotificationMeta,
-      message:
-        emailNotificationMeta.status === 'sent'
-          ? 'Enquiry submitted successfully. It has been emailed to the KitchKraft team — we will contact you shortly.'
-          : 'Enquiry saved successfully. Our team will contact you shortly.',
+      message: `Thank you for contacting Kitchkraft. Our team will get back to you shortly. Enquiry saved successfully. ${emailNote}`,
+      customerMessage: 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.',
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to submit the enquiry. Please try again.' });
@@ -5100,8 +5327,14 @@ app.get('/api/admin/contact-inquiry-email/settings', requireAdminAuth, (_req, re
     const settings = db.getInquiryEmailSettings();
     const connectionStatus = getEmailConnectionStatus(db.getSettings());
     const logs = db.getInquiryEmailLogs(40);
+    // If an env override (KITCHKRAFT_ENQUIRY_TO) is active, report the effective recipient
+    // so the admin panel never displays a setting that is not actually receiving mail.
+    const envRecipientCheck = validateRecipientEmail(process.env.KITCHKRAFT_ENQUIRY_TO || '');
+    const effectiveRecipient = envRecipientCheck.valid ? envRecipientCheck.normalized : undefined;
     res.json({
       settings,
+      effectiveRecipient,
+      recipientSource: effectiveRecipient ? 'env' : 'admin',
       connectionStatus,
       logs,
     });
@@ -5191,6 +5424,8 @@ app.post('/api/admin/contact-inquiry-email/test', requireAdminAuth, async (req, 
       res.status(502).json({
         success: false,
         error: sendResult.error || 'Email provider failed to send test email.',
+        errorCode: sendResult.errorCode || 'smtp_send_failed',
+        retryable: sendResult.retryable !== false,
         log,
         connectionStatus,
       });
@@ -5261,6 +5496,8 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
       res.status(502).json({
         success: false,
         error: sendResult.error || 'Retry failed — email provider did not accept message.',
+        errorCode: sendResult.errorCode || 'smtp_send_failed',
+        retryable: sendResult.retryable !== false,
         log: updatedLog,
         connectionStatus,
       });
@@ -5682,16 +5919,52 @@ app.put('/api/ice-cream-plant/comparison', requirePermission('products.manage'),
 
 app.post('/api/ice-cream-plant/inquiry', async (req, res) => {
   try {
-    const { fullName, phone, email, plantScale } = req.body;
+    const body = req.body || {};
+    const fullName = String(body.fullName || '').trim();
+    const phone = String(body.phone || '').trim();
+    const email = String(body.email || '').trim();
+    const plantScale = String(body.plantScale || '').trim();
     if (!fullName || !phone || !email || !plantScale) {
       return res.status(400).json({ error: 'Full name, phone, email, and plant scale are required.' });
     }
+    // Reuse the shared enquiry validation so email/phone format + sanitisation match the rest of the site.
+    const validation = validateInquirySubmission({
+      name: fullName,
+      email,
+      phone,
+      companyName: body.companyName,
+      city: body.city,
+      equipmentInterest: 'Ice Cream Plant Machinery',
+      message: `Ice Cream Plant Inquiry — Scale: ${plantScale}${body.plannedCapacity ? ` | Capacity: ${body.plannedCapacity}` : ''}${body.additionalRequirements ? ` | ${body.additionalRequirements}` : ''}`,
+    });
+    if (!validation.valid || !validation.value) {
+      return res.status(400).json({ error: validation.errors[0] || 'Please check the inquiry details and try again.' });
+    }
+    const input = validation.value;
     const result = await db.createIceCreamInquiry(req.body, fullName);
+    const emailMeta = await dispatchInquiryNotificationEmail({
+      inquiryId: result.lead.id,
+      sourceLabel: 'Automatic (Ice Cream Plant Inquiry)',
+      snapshot: {
+        inquiryId: result.lead.id,
+        customerName: input.name,
+        phone: input.phone,
+        email: input.email,
+        companyName: input.companyName || undefined,
+        city: input.city || undefined,
+        productOrService: `Ice Cream Plant Setup (${plantScale} scale)`,
+        message: input.message,
+        submittedAt: result.lead.createdAt || new Date().toISOString(),
+        source: 'Website Inquiry',
+      },
+    });
     res.json({
       success: true,
       referenceNumber: result.referenceNumber,
       quotationId: result.quotation.id,
       leadId: result.lead.id,
+      emailNotification: emailMeta,
+      customerMessage: 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.',
       message: `Your inquiry has been registered successfully with reference number ${result.referenceNumber}. Our plant project engineer will contact you shortly with the layout and pricing document.`,
     });
   } catch (err: any) {
@@ -5867,6 +6140,19 @@ app.post('/api/planner/quotation', publicFormRateLimiter, async (req, res) => {
     if (!room || typeof room.lengthM !== 'number' || typeof room.widthM !== 'number' || room.lengthM <= 0 || room.widthM <= 0) {
       return res.status(400).json({ error: 'Valid room dimensions are required.' });
     }
+    const validation = validateInquirySubmission({
+      name: customerName,
+      email,
+      phone,
+      companyName: body.companyName,
+      city: body.city,
+      equipmentInterest: body.kitchenType || 'Commercial Kitchen',
+      message: `3D Kitchen Setup Planner Quotation — Kitchen Type: ${body.kitchenType || 'Commercial Kitchen'} | Room: ${room.lengthM}m × ${room.widthM}m${body.additionalRequirements ? ` | ${body.additionalRequirements}` : ''}`,
+    });
+    if (!validation.valid || !validation.value) {
+      return res.status(400).json({ error: validation.errors[0] || 'Please check the enquiry details and try again.' });
+    }
+    const input = validation.value;
 
     // Attach customerId if valid Bearer session is present
     let customerId: string | undefined;
@@ -5884,11 +6170,11 @@ app.post('/api/planner/quotation', publicFormRateLimiter, async (req, res) => {
     const result = await db.createPlannerQuotationRequest({
       designId: body.designId,
       customerId,
-      customerName,
-      companyName: String(body.companyName || '').trim(),
-      phone,
-      email,
-      city: String(body.city || '').trim(),
+      customerName: input.name,
+      companyName: input.companyName,
+      phone: input.phone,
+      email: input.email,
+      city: input.city,
       state: String(body.state || '').trim(),
       kitchenType: body.kitchenType || 'Commercial Kitchen',
       unit: normalizedQuoteUnit,
@@ -5901,11 +6187,30 @@ app.post('/api/planner/quotation', publicFormRateLimiter, async (req, res) => {
       additionalRequirements: body.additionalRequirements,
     });
 
+    const plannerEmailMeta = await dispatchInquiryNotificationEmail({
+      inquiryId: result.lead.id,
+      sourceLabel: 'Automatic (3D Setup Planner Quotation)',
+      snapshot: {
+        inquiryId: result.lead.id,
+        customerName: input.name,
+        phone: input.phone,
+        email: input.email,
+        companyName: input.companyName || undefined,
+        city: input.city || undefined,
+        productOrService: `3D Kitchen Setup — ${body.kitchenType || 'Commercial Kitchen'}`,
+        message: input.message,
+        submittedAt: result.lead.createdAt || new Date().toISOString(),
+        source: '3D Setup Planner Quotation',
+      },
+    });
+
     res.status(201).json({
       success: true,
       enquiryNumber: result.enquiry.enquiryNumber,
       enquiry: result.enquiry,
       leadId: result.lead.id,
+      emailNotification: plannerEmailMeta,
+      customerMessage: 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.',
       message: `Your kitchen setup quotation request has been registered with Enquiry ID ${result.enquiry.enquiryNumber}.`,
     });
   } catch (err: any) {
@@ -8438,6 +8743,11 @@ app.get(
 );
 
 // ============================================================================
+// CUSTOMER COMPLAINTS, RESOLUTIONS, REFUND TASKS & SETTINGS
+// ============================================================================
+registerComplaintRoutes(app);
+
+// ============================================================================
 // DYNAMIC CINEMATIC BACKGROUND VIDEO MANAGEMENT & HTTP RANGE STREAMING
 // ============================================================================
 
@@ -8971,6 +9281,7 @@ async function startServer() {
           triggeredBy: 'Startup recovery retry',
         }));
         if (result.sent) console.info(`[InquiryEmail] Startup recovery delivered log=${log.id}`);
+        else console.warn(`[InquiryEmail] Startup recovery failed log=${log.id}: [${result.errorCode || 'smtp_send_failed'}] ${(result.error || '').slice(0, 160)}`);
       }
     } catch (e: any) {
       console.warn('[InquiryEmail] Startup recovery skipped:', e?.message || e);

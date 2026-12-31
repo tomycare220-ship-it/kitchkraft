@@ -190,6 +190,9 @@ export const CompletePlantQuotationModal: React.FC<CompletePlantQuotationModalPr
               <h4 className="text-xl font-black text-slate-900 mt-2 mb-1">
                 Thank You, {fullName}!
               </h4>
+              <p className="text-sm font-semibold text-emerald-800 max-w-md mx-auto mb-2">
+                Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+              </p>
               <p className="text-sm text-slate-600 max-w-md mx-auto mb-6">
                 Your ice cream plant machinery proposal request has been generated and assigned to our Senior Project Engineering Team.
               </p>

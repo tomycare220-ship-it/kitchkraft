@@ -58,12 +58,17 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
     phone: '',
     city: '',
     equipmentInterest: 'Commercial Kitchen Ranges & Refrigeration',
+    quantity: '',
     message: '',
   });
+  // Honeypot field: hidden from real users; bots that fill it are rejected server-side.
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
 
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
+  const [enquiryRefId, setEnquiryRefId] = useState<string>('');
+  const [emailDeliveryNote, setEmailDeliveryNote] = useState<string>('');
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   // In-flight guard: prevents double-submit from rapid clicks / Enter key
@@ -120,14 +125,33 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
         phone: formData.phone.trim(),
         city: formData.city.trim() || undefined,
         equipmentInterest: formData.equipmentInterest,
+        quantity: formData.quantity.trim() || undefined,
         source: 'Website Inquiry',
         requirements: formData.message.trim(),
+        website: websiteHoneypot,
       });
       setEmailDeliveryStatus(result.emailNotification?.status || 'failed');
+      setEnquiryRefId(result.leadId || '');
+      setEmailDeliveryNote(result.customerMessage || 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.');
+      // Reset the form after a successful submission so duplicate re-sends are avoided.
+      setFormData({
+        name: '',
+        companyName: '',
+        email: '',
+        phone: '',
+        city: '',
+        equipmentInterest: 'Commercial Kitchen Ranges & Refrigeration',
+        quantity: '',
+        message: '',
+      });
+      setWebsiteHoneypot('');
       setSubmitted(true);
     } catch (err: any) {
+      // Preserve the customer's input on failure — the form is NOT reset here.
       if (err?.duplicate) {
         setSubmitError(err.message || 'This enquiry was already submitted moments ago.');
+      } else if (err?.status === 429) {
+        setSubmitError('Too many enquiries from this connection. Please wait a moment and try again.');
       } else {
         setSubmitError(
           err instanceof Error ? err.message : 'Your enquiry could not be submitted. Please try again.'
@@ -462,37 +486,43 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
         <div className="lg:col-span-7 bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-xs">
           {submitted ? (
             <div className="p-8 text-center space-y-3" data-testid="contact-enquiry-success">
-              {emailDeliveryStatus === 'sent' ? (
-                <>
-                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h3 className="font-bold text-slate-900 text-base" data-testid="contact-enquiry-success-heading">
-                    Enquiry sent successfully
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Your enquiry was delivered automatically to our sales team at{' '}
-                    <strong>kitchkraftindustries@gmail.com</strong>. We will contact you shortly.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h3 className="font-bold text-slate-900 text-base" data-testid="contact-enquiry-success-heading">
-                    Enquiry saved — email delivery pending
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Your enquiry has been saved and is visible to our sales team. The automatic email notification
-                    could not be delivered right now, so our team has been alerted to check it in the dashboard and
-                    will contact you shortly. You can also reach us directly at{' '}
-                    <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
-                      {settings.phone}
-                    </a>
-                    .
-                  </p>
-                </>
-              )}
-              {emailDeliveryStatus === 'sent' && (
+              <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+              <h3 className="font-bold text-slate-900 text-base" data-testid="contact-enquiry-success-heading">
+                {emailDeliveryStatus === 'sent'
+                  ? 'Enquiry sent successfully'
+                  : emailDeliveryStatus === 'disabled'
+                  ? 'Enquiry received'
+                  : 'Enquiry received — email delivery pending'}
+              </h3>
+              <p
+                className="text-sm font-semibold text-emerald-800"
+                data-testid="contact-enquiry-success-message"
+              >
+                {emailDeliveryNote || 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.'}
+              </p>
+              {enquiryRefId && (
                 <p className="text-xs text-slate-500">
-                  You may also call us directly at{' '}
+                  Reference: <span className="font-mono font-bold text-slate-800">{enquiryRefId}</span>
+                </p>
+              )}
+              {emailDeliveryStatus === 'sent' ? (
+                <p className="text-xs text-slate-500">
+                  Your enquiry has been emailed to the KitchKraft sales team. You may also call us directly at{' '}
+                  <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
+                    {settings.phone}
+                  </a>
+                  .
+                </p>
+              ) : emailDeliveryStatus === 'disabled' ? (
+                <p className="text-xs text-slate-500">
+                  Your enquiry is saved and visible to our sales team. Automatic email notification is currently turned off,
+                  but the team will still see and contact you shortly.
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Your enquiry is saved and visible to our sales team, but the automatic email could not be delivered
+                  right now. Our team can still see your enquiry in the dashboard and will contact you shortly. You can
+                  also reach us directly at{' '}
                   <a href={toTelHref(settings.phone)} className="font-bold text-blue-700 hover:underline">
                     {settings.phone}
                   </a>
@@ -597,6 +627,32 @@ export const ContactView: React.FC<ContactViewProps> = ({ settings, pageContent,
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Quantity Required</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={40}
+                    value={formData.quantity}
+                    onChange={(e) => setFormData({ ...formData, quantity: e.target.value })}
+                    placeholder="e.g. 1, 2 units, 5 pcs"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+
+              {/* Honeypot field — hidden from real users and skipped by tab order. */}
+              <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none">
+                <label htmlFor="contact-website-hp">Website</label>
+                <input
+                  id="contact-website-hp"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={websiteHoneypot}
+                  onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                />
               </div>
 
               <div>

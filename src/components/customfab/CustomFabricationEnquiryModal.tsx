@@ -33,14 +33,32 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
   const [phone, setPhone] = useState(defaultContact?.phone || '');
   const [city, setCity] = useState('');
   const [capacityNeeded, setCapacityNeeded] = useState('');
+  const [quantity, setQuantity] = useState('');
   const [requirements, setRequirements] = useState('');
+  // Honeypot: visually hidden field real users never fill; bots often do.
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedRef, setSubmittedRef] = useState('');
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [successMessage, setSuccessMessage] = useState('');
   // In-flight guard: prevents double-submit from rapid clicks / Enter key
   const submitInFlightRef = useRef(false);
+
+  const resetFormFields = () => {
+    setName(defaultContact?.name || '');
+    setCompanyName(defaultContact?.companyName || '');
+    setEmail(defaultContact?.email || '');
+    setPhone(defaultContact?.phone || '');
+    setCity('');
+    setCapacityNeeded('');
+    setQuantity('');
+    setRequirements('');
+    setWebsiteHoneypot('');
+    setErrorMsg('');
+    setFieldErrors({});
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -48,6 +66,8 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
       setFieldErrors({});
       setSubmittedRef('');
       setEmailDeliveryStatus(null);
+      setSuccessMessage('');
+      setWebsiteHoneypot('');
       if (defaultContact) {
         setName((prev) => prev || defaultContact.name || '');
         setCompanyName((prev) => prev || defaultContact.companyName || '');
@@ -108,16 +128,27 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
         equipmentInterest: product.name,
         productId: product.id,
         productName: product.name,
+        quantity: quantity.trim() || undefined,
         source: product.categoryId === 'industrial-machinery' ? 'Industrial Machinery Enquiry' : 'Product Enquiry',
         requirements: combinedRequirements,
+        website: websiteHoneypot,
       });
 
       setEmailDeliveryStatus(res.emailNotification?.status || 'failed');
       setSubmittedRef(res.leadId || 'ENQ-CONFIRMED');
+      setSuccessMessage(
+        res.customerMessage || 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.'
+      );
+      // Reset the form so a follow-up enquiry starts clean (customer details are kept
+      // only via defaultContact on reopen).
+      resetFormFields();
     } catch (err: any) {
+      // On failure preserve everything the customer typed so they can simply retry.
       setErrorMsg(
         err?.duplicate
           ? err.message || 'This enquiry was already submitted moments ago.'
+          : err?.status === 429
+          ? 'Too many enquiries from this connection. Please wait a moment and try again.'
           : err.message || 'Could not submit your enquiry. Please try again.'
       );
     } finally {
@@ -175,18 +206,29 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
           </div>
 
           {submittedRef ? (
-            <div className="py-6 text-center space-y-3">
+            <div className="py-6 text-center space-y-3" data-testid="product-enquiry-success">
               <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-8 h-8" />
               </div>
               <h3 className="text-base font-black text-slate-900" data-testid="product-enquiry-success-heading">
-                {emailDeliveryStatus === 'sent' ? 'Enquiry Sent Successfully' : 'Enquiry Saved — Email Delivery Pending'}
-              </h3>
-              <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
-                Thank you, <strong>{name}</strong>. Your enquiry for <strong>{product.name}</strong> has been logged with our engineering team (Ref: <span className="font-mono font-bold text-slate-800">{submittedRef}</span>).
                 {emailDeliveryStatus === 'sent'
-                  ? ' Your enquiry was emailed automatically to kitchkraftindustries@gmail.com.'
-                  : ' The automatic email could not be delivered right now, but our sales team can see it in the dashboard and will contact you shortly.'}
+                  ? 'Enquiry sent successfully'
+                  : emailDeliveryStatus === 'disabled'
+                  ? 'Enquiry received'
+                  : 'Enquiry received — email delivery pending'}
+              </h3>
+              <p className="text-sm font-semibold text-emerald-800 max-w-sm mx-auto leading-relaxed" data-testid="product-enquiry-success-message">
+                {successMessage || 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.'}
+              </p>
+              <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                Reference: <span className="font-mono font-bold text-slate-800">{submittedRef}</span>
+              </p>
+              <p className="text-[11px] text-slate-500 max-w-sm mx-auto leading-relaxed">
+                {emailDeliveryStatus === 'sent'
+                  ? 'Your enquiry has been emailed to the KitchKraft sales team.'
+                  : emailDeliveryStatus === 'disabled'
+                  ? 'Automatic email alerts are currently turned off; our sales team can still see your enquiry in the dashboard and will contact you shortly.'
+                  : 'Your enquiry is saved and visible to our sales team. The automatic email could not be delivered right now — our team will still contact you shortly.'}
               </p>
               <button
                 type="button"
@@ -311,6 +353,34 @@ export const CustomFabricationEnquiryModal: React.FC<CustomFabricationEnquiryMod
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
+                <div>
+                  <label htmlFor="cf-enq-qty" className="block font-semibold text-slate-700 mb-1">
+                    Quantity Required
+                  </label>
+                  <input
+                    id="cf-enq-qty"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={40}
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    placeholder="e.g. 1, 2 units, 5 pcs"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+
+              {/* Honeypot field — visually hidden and skipped by keyboard/tab order. */}
+              <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none">
+                <label htmlFor="cf-enq-website-hp">Website</label>
+                <input
+                  id="cf-enq-website-hp"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={websiteHoneypot}
+                  onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                />
               </div>
 
               <div>

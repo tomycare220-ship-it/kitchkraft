@@ -116,7 +116,7 @@ export function validateAndUpdateInquiryEmailSettings(
   };
 }
 
-function formatSubmissionDateTime(isoDate: string): string {
+export function formatSubmissionDateTime(isoDate: string): string {
   const parsed = new Date(isoDate);
   if (Number.isNaN(parsed.getTime())) {
     return isoDate;
@@ -153,7 +153,10 @@ export function buildInquiryNotificationEmail(params: {
   );
 
   const safeCustomerName = sanitizeEmailHeaderValue(inquiry.customerName) || 'Website Visitor';
-  const subject = `NEW WEBSITE INQUIRY – KITCHKRAFT – ${safeCustomerName}`;
+  // Primary subject per KitchKraft brand spec. Product-specific enquiries keep the same
+  // prefix and append the product name so the sales desk can triage instantly.
+  const safeProductName = sanitizeEmailHeaderValue(inquiry.productOrService || '');
+  const subject = `New Product Enquiry – Kitchkraft${safeProductName ? ` – ${safeProductName}` : ''}`;
   const formattedTime = formatSubmissionDateTime(inquiry.submittedAt);
   const customerEmailValidation = validateRecipientEmail(inquiry.email);
 
@@ -168,6 +171,7 @@ export function buildInquiryNotificationEmail(params: {
     { label: 'Mobile Number', value: inquiry.phone || '—', mono: true },
     { label: 'City / Location', value: inquiry.city?.trim() || '—' },
     { label: 'Product / Service Interest', value: inquiry.productOrService?.trim() || '—' },
+    { label: 'Quantity', value: inquiry.quantity?.trim() || '—' },
     { label: 'Submission Date & Time', value: formattedTime },
   ];
 
@@ -182,7 +186,7 @@ export function buildInquiryNotificationEmail(params: {
   }
 
   const bodyText = [
-    `${companyName.toUpperCase()} — NEW WEBSITE INQUIRY`,
+    `${companyName.toUpperCase()} — NEW PRODUCT ENQUIRY`,
     '====================================================',
     '',
     'SERVICE ENQUIRY TABLE:',
@@ -233,7 +237,7 @@ export function buildInquiryNotificationEmail(params: {
           ${escapeEmailHtml(companyName)}
         </div>
         <h1 style="margin:6px 0 0;font-size:20px;line-height:1.3;font-weight:800;">
-          New Website Inquiry Received
+          New Product Enquiry Received
         </h1>
         <p style="margin:6px 0 0;font-size:12px;color:#e2e8f0;">
           Direct Contact Us Inquiry Alert &bull; Ref: <span style="font-family:monospace;font-weight:700;">${escapeEmailHtml(inquiry.inquiryId)}</span>

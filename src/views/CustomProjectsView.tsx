@@ -16,6 +16,8 @@ import { Product, UserSession, WebsiteSettings } from '../types';
 import { Logo } from '../components/brand/Logo';
 import { CustomFabricationCard } from '../components/customfab/CustomFabricationCard';
 import { CustomFabricationEnquiryModal } from '../components/customfab/CustomFabricationEnquiryModal';
+import { api } from '../utils/api';
+import { validateInquirySubmission } from '../utils/inquiryValidation';
 import { getVisibleCustomFabricationProducts } from '../utils/customFabrication';
 import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProfile';
 
@@ -60,6 +62,9 @@ export const CustomProjectsView: React.FC<CustomProjectsViewProps> = ({
   });
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [emailStatus, setEmailStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
 
   const customFabMachines = useMemo(
     () => getVisibleCustomFabricationProducts(products),
@@ -86,21 +91,61 @@ export const CustomProjectsView: React.FC<CustomProjectsViewProps> = ({
 
   const handleBlueprintSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setSubmitError('');
+
+    const validation = validateInquirySubmission({
+      name: formData.name,
+      email: formData.email,
+      phone: formData.phone,
+      city: formData.city,
+      companyName: formData.companyName,
+      equipmentInterest: formData.projectType,
+      requirements: formData.requirements,
+      message: formData.requirements,
+    });
+    if (!validation.valid) {
+      setSubmitError(validation.errors[0] || 'Please check the highlighted fields and try again.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...formData,
-          source: 'Custom Fabrication Enquiry',
-        }),
+      const res = await api.submitProductInquiry({
+        name: formData.name.trim(),
+        companyName: formData.companyName.trim() || undefined,
+        email: formData.email.trim(),
+        phone: formData.phone.trim(),
+        city: formData.city.trim() || undefined,
+        equipmentInterest: formData.projectType,
+        productName: formData.projectType,
+        source: 'Custom Fabrication Enquiry',
+        requirements: formData.requirements.trim(),
+        website: websiteHoneypot,
       });
-      if (res.ok) {
-        setSubmitted(true);
+      setEmailStatus(res.emailNotification?.status || 'failed');
+      setSubmitted(true);
+      // Reset the form after a successful submission.
+      setFormData({
+        name: currentUser?.name || '',
+        companyName: currentUser?.companyName || '',
+        email: currentUser?.email || '',
+        phone: currentUser?.phone || '',
+        city: '',
+        projectType: 'Custom Food Processing Machine',
+        equipmentInterest: 'Custom Fabrication Blueprint & Machinery',
+        requirements: '',
+      });
+      setWebsiteHoneypot('');
+    } catch (err: any) {
+      // Preserve the customer's entries; never claim success on a failed request.
+      if (err?.duplicate) {
+        setSubmitError(err.message || 'This enquiry was already submitted moments ago.');
+      } else if (err?.status === 429) {
+        setSubmitError('Too many enquiries from this connection. Please wait a moment and try again.');
+      } else {
+        setSubmitError(err?.message || 'Unable to submit your enquiry. Please try again.');
       }
-    } catch (err) {
-      console.error(err);
     } finally {
       setIsSubmitting(false);
     }
@@ -252,13 +297,18 @@ export const CustomProjectsView: React.FC<CustomProjectsViewProps> = ({
           {/* Left Column: Blueprint Form */}
           <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs">
             {submitted ? (
-              <div className="p-8 text-center space-y-3">
+              <div className="p-8 text-center space-y-3" data-testid="custom-fab-success">
                 <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                   <CheckCircle2 className="w-8 h-8" />
                 </div>
-                <h3 className="text-lg font-bold text-slate-900">Inquiry &amp; Specification Submitted</h3>
+                <h3 className="text-lg font-bold text-slate-900">Enquiry sent successfully</h3>
+                <p className="text-sm font-semibold text-emerald-800 max-w-sm mx-auto">
+                  Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+                </p>
                 <p className="text-xs text-slate-600 max-w-sm mx-auto">
-                  Our Chief Fabrication Engineer will review your requirements and provide a formal layout and quotation within 24 hours.
+                  {emailStatus === 'sent'
+                    ? 'Your enquiry has been emailed to our fabrication engineering team.'
+                    : 'Your enquiry is saved and visible to our team. The automatic email could not be delivered right now — our team will still contact you shortly.'}
                 </p>
                 <button
                   type="button"
@@ -274,6 +324,27 @@ export const CustomProjectsView: React.FC<CustomProjectsViewProps> = ({
                   <FileCheck className="w-4 h-4 text-blue-700" />
                   <span>Submit Blueprint / Custom Machine Requirements</span>
                 </h3>
+                {submitError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-2"
+                  >
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
+                {/* Honeypot field — hidden from real users and skipped by tab order. */}
+                <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none">
+                  <label htmlFor="bp-website-hp">Website</label>
+                  <input
+                    id="bp-website-hp"
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={websiteHoneypot}
+                    onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                  />
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>

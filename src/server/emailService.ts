@@ -10,6 +10,8 @@ import {
 import {
   buildInquiryNotificationEmail,
   buildTestInquiryEmail,
+  formatSubmissionDateTime,
+  sanitizeEmailHeaderValue,
   validateRecipientEmail,
 } from '../utils/inquiryEmail.ts';
 
@@ -228,6 +230,7 @@ export function resolveSmtpConfig(): SmtpConfig {
   const allowNoAuth = envValue('SMTP_ALLOW_NO_AUTH').toLowerCase() === 'true';
   const from =
     envValue('SMTP_FROM') ||
+    envValue('KITCHKRAFT_ENQUIRY_FROM') ||
     (user ? `KitchKraft Industries <${user}>` : 'KitchKraft Industries <kitchkraftindustries@gmail.com>');
 
   const missing: string[] = [];
@@ -296,42 +299,38 @@ export async function sendOrderStatusEmail(params: {
   }
 
   try {
-    const port = Number(process.env.SMTP_PORT || 587) || 587;
-    const transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST!.trim(),
-      port,
-      secure: port === 465,
-      auth: {
-        user: process.env.SMTP_USER!.trim(),
-        pass: process.env.SMTP_PASS!.trim(),
-      },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
-    });
-
-    const fromAddress =
-      (process.env.SMTP_FROM || '').trim() ||
-      `KitchKraft Industries <${settings.email || process.env.SMTP_USER!.trim()}>`;
-
-    const info = await transporter.sendMail({
-      from: fromAddress,
+    const config = resolveSmtpConfig();
+    // Reuse the shared transport (honours SMTP_SECURE / SMTP_PORT / auth flags)
+    // and classify failures so callers see an actionable error code, not a raw message.
+    const result = await sendSmtpMail({
+      from: config.from ||
+        (`KitchKraft Industries <${settings.email || config.user || 'kitchkraftindustries@gmail.com'}>`),
       to: recipientEmail,
       subject,
       text: bodyText,
       html: bodyHtml,
     });
 
-    return {
-      ...baseRecord,
-      deliveryStatus: 'Sent',
-      providerMessageId: info.messageId,
-    };
-  } catch (err: any) {
+    if (result.sent) {
+      return {
+        ...baseRecord,
+        deliveryStatus: 'Sent',
+        providerMessageId: result.messageId,
+      };
+    }
     return {
       ...baseRecord,
       deliveryStatus: 'Failed',
-      errorMessage: err?.message || 'SMTP delivery failed.',
+      errorMessage: `[${result.errorCode}] ${result.error}`,
+    };
+  } catch (err: any) {
+    const config = resolveSmtpConfig();
+    const raw = String(err?.message || 'SMTP delivery failed.');
+    const safe = config.pass ? raw.split(config.pass).join('[redacted]') : raw;
+    return {
+      ...baseRecord,
+      deliveryStatus: 'Failed',
+      errorMessage: `[${classifySmtpError(err)}] ${safe}`,
     };
   }
 }
@@ -347,6 +346,67 @@ function resolveSmtpFromAddress(settings?: WebsiteSettings): string {
   return `KitchKraft Industries <${companyEmail}>`;
 }
 
+/** Extracts the bare e-mail address from a "Name <addr>" or plain "addr" value. */
+export function extractEmailAddress(value: string | undefined | null): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const angle = raw.match(/<([^>\s]+@[^>\s]+)>/);
+  if (angle) return angle[1].trim().toLowerCase();
+  const bare = raw.match(/[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/);
+  return bare ? bare[0].toLowerCase() : '';
+}
+
+/** Public, non-sensitive view of the SMTP configuration (never includes the password). */
+export interface SmtpDiagnostics {
+  configured: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  from: string;
+  /** True when the From domain differs from the authenticated mailbox (most relays reject that). */
+  fromMatchesUser: boolean;
+  /** True when the From address is a public/free mailbox while the login is a different domain. */
+  fromDomainMismatch: boolean;
+  missing: string[];
+  warnings: string[];
+}
+
+export function getSmtpDiagnostics(): SmtpDiagnostics {
+  const config = resolveSmtpConfig();
+  const fromAddress = extractEmailAddress(config.from);
+  const userAddress = extractEmailAddress(config.user);
+  const fromDomain = fromAddress.split('@')[1] || '';
+  const userDomain = userAddress.split('@')[1] || '';
+  const fromMatchesUser = Boolean(fromAddress && userAddress && fromAddress === userAddress);
+  const fromDomainMismatch = Boolean(fromDomain && userDomain && fromDomain !== userDomain);
+  const warnings: string[] = [];
+  if (config.configured && fromDomainMismatch) {
+    warnings.push(
+      `SMTP_FROM (${fromAddress}) is on a different domain than SMTP_USER (${userAddress}). ` +
+        'Most relays (Titan, Gmail) reject a sender that does not match the authenticated mailbox — set SMTP_FROM to the SMTP_USER address.'
+    );
+  }
+  if (config.configured && config.pass.length < 8) {
+    warnings.push('SMTP_PASS looks too short — this is usually a placeholder or truncated password, not a real mailbox password.');
+  }
+  if (config.configured && /^(ABcd@#12|changeme|password)$/i.test(config.pass)) {
+    warnings.push('SMTP_PASS equals the sample value from .env.example — it is not a real mailbox password.');
+  }
+  return {
+    configured: config.configured,
+    host: config.host,
+    port: config.port,
+    secure: config.secure,
+    user: userAddress || config.user,
+    from: config.from,
+    fromMatchesUser,
+    fromDomainMismatch,
+    missing: config.missing,
+    warnings,
+  };
+}
+
 export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConnectionStatus {
   const config = resolveSmtpConfig();
   const fromAddress = resolveSmtpFromAddress(settings);
@@ -360,6 +420,7 @@ export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConne
       fromAddress,
       statusLabel: 'Connected (SMTP Configured)',
       detail: `Server-side SMTP relay ready via ${config.host}:${config.port}. Emails are dispatched directly from the backend.`,
+      missingEnv: [],
     };
   }
 
@@ -371,6 +432,7 @@ export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConne
     fromAddress,
     statusLabel: 'SMTP Credentials Pending',
     detail: `Set ${config.missing.join(', ') || 'SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM'} in the server environment to enable live email delivery. Inquiries are still saved to the database and can be retried once SMTP is configured.`,
+    missingEnv: config.missing,
   };
 }
 
@@ -517,6 +579,22 @@ export interface EmailSendResult {
   recipientEmail: string;
   messageId?: string;
   error?: string;
+  /** Short actionable error code (e.g. smtp_not_configured, smtp_auth_failed, smtp_timeout). */
+  errorCode?: string;
+  /** True when the failure is transient and a retry may succeed (network/timeout). */
+  retryable?: boolean;
+}
+
+/** Failures that are worth retrying automatically (network / transient relay errors). */
+export function isRetryableSmtpErrorCode(code?: string): boolean {
+  if (!code) return false;
+  return new Set([
+    'smtp_timeout',
+    'smtp_connection_refused',
+    'smtp_host_not_found',
+    'smtp_send_failed',
+    'smtp_tls_error',
+  ]).has(code);
 }
 
 export async function sendInquiryNotificationEmail(params: {
@@ -540,6 +618,8 @@ export async function sendInquiryNotificationEmail(params: {
       subject: payload.subject,
       recipientEmail: String(params.recipientEmail || ''),
       error: emailCheck.error || 'Recipient notification email is invalid.',
+      errorCode: 'smtp_invalid_recipient',
+      retryable: false,
     };
   }
 
@@ -551,6 +631,8 @@ export async function sendInquiryNotificationEmail(params: {
       recipientEmail: emailCheck.normalized,
       error:
         'Backend SMTP server credentials are not configured (SMTP_HOST, SMTP_USER, SMTP_PASS). Inquiry was saved safely and can be retried after SMTP setup.',
+      errorCode: 'smtp_not_configured',
+      retryable: false,
     };
   }
 
@@ -579,6 +661,8 @@ export async function sendInquiryNotificationEmail(params: {
     subject: payload.subject,
     recipientEmail: emailCheck.normalized,
     error: result.error,
+    errorCode: result.errorCode,
+    retryable: isRetryableSmtpErrorCode(result.errorCode),
   };
 }
 
@@ -601,6 +685,8 @@ export async function sendTestInquiryNotificationEmail(params: {
       subject: payload.subject,
       recipientEmail: String(params.recipientEmail || ''),
       error: emailCheck.error || 'Recipient email address is invalid.',
+      errorCode: 'smtp_invalid_recipient',
+      retryable: false,
     };
   }
 
@@ -612,6 +698,8 @@ export async function sendTestInquiryNotificationEmail(params: {
       recipientEmail: emailCheck.normalized,
       error:
         'Backend SMTP server is not configured. Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in server environment variables before sending live emails.',
+      errorCode: 'smtp_not_configured',
+      retryable: false,
     };
   }
 
@@ -639,6 +727,159 @@ export async function sendTestInquiryNotificationEmail(params: {
     subject: payload.subject,
     recipientEmail: emailCheck.normalized,
     error: result.error,
+    errorCode: result.errorCode,
+    retryable: isRetryableSmtpErrorCode(result.errorCode),
   };
 }
 
+/**
+ * Builds the customer-facing confirmation email body (HTML + plain text).
+ * Sent to the customer after a successful enquiry submission.
+ */
+export function buildInquiryCustomerConfirmationEmail(params: {
+  inquiry: InquiryEmailPayloadSnapshot;
+  companyName?: string;
+  companyPhone?: string;
+  companyEmail?: string;
+}): { subject: string; bodyText: string; bodyHtml: string } {
+  const { inquiry } = params;
+  const companyName = sanitizeEmailHeaderValue(params.companyName || 'KitchKraft Industries Pvt. Ltd.');
+  const companyPhone = sanitizeEmailHeaderValue(params.companyPhone || '+91 94318 89552');
+  const companyEmail = sanitizeEmailHeaderValue(params.companyEmail || 'kitchkraftindustries@gmail.com');
+  const safeName = sanitizeEmailHeaderValue(inquiry.customerName) || 'Valued Customer';
+  const subject = `Thank you for your enquiry — ${companyName}`;
+  const formattedTime = formatSubmissionDateTime(inquiry.submittedAt);
+
+  const rows: Array<{ label: string; value: string }> = [
+    { label: 'Enquiry ID', value: inquiry.inquiryId },
+    { label: 'Product / Service', value: inquiry.productOrService?.trim() || 'General Enquiry' },
+  ];
+  if (inquiry.quantity?.trim()) rows.push({ label: 'Quantity', value: inquiry.quantity.trim() });
+  rows.push({ label: 'Submitted On', value: formattedTime });
+
+  const bodyText = [
+    `Dear ${safeName},`,
+    '',
+    'Thank you for contacting Kitchkraft. Our team will get back to you shortly.',
+    '',
+    ...rows.map((r) => `${r.label}: ${r.value}`),
+    '',
+    'Your message:',
+    '----------------------------------------------------',
+    inquiry.message || '(No additional message provided)',
+    '----------------------------------------------------',
+    '',
+    `For urgent assistance call ${companyPhone} or email ${companyEmail}.`,
+    '',
+    `Warm regards,`,
+    `${companyName} — Sales Desk`,
+  ].join('\n');
+
+  const rowsHtml = rows
+    .map(
+      (r) => `<tr>
+        <td style="padding:9px 14px;border-bottom:1px solid #e2e8f0;width:38%;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.04em;background:#f8fafc;">${escapeHtml(r.label)}</td>
+        <td style="padding:9px 14px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(r.value)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const safeMessageHtml = escapeHtml(inquiry.message || '(No additional message provided)').replace(/\r?\n/g, '<br/>');
+
+  const bodyHtml = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+    <div style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #cbd5e1;overflow:hidden;">
+      <div style="background:linear-gradient(135deg,#0B2D5C 0%,#07834B 100%);padding:22px 26px;color:#ffffff;">
+        <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#a7f3d0;font-weight:800;">${escapeHtml(companyName)}</div>
+        <h1 style="margin:6px 0 0;font-size:20px;line-height:1.3;font-weight:800;">Your Enquiry Has Been Received</h1>
+      </div>
+      <div style="padding:24px 26px;">
+        <p style="margin:0 0 12px;font-size:14px;color:#334155;">Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;"><strong>Thank you for contacting Kitchkraft. Our team will get back to you shortly.</strong></p>
+        <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;"><tbody>${rowsHtml}</tbody></table>
+        <div style="margin-top:18px;border:1px solid #cbd5e1;border-left:4px solid #07834B;border-radius:10px;background:#f8fafc;padding:14px 16px;">
+          <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#065f46;margin-bottom:8px;">Your Message</div>
+          <div style="font-size:13px;line-height:1.65;color:#1e293b;">${safeMessageHtml}</div>
+        </div>
+      </div>
+      <div style="background:#f8fafc;padding:14px 26px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+        Need help? Call <strong>${escapeHtml(companyPhone)}</strong> or email <strong>${escapeHtml(companyEmail)}</strong>.
+      </div>
+    </div>
+  </body>
+</html>`;
+
+  return { subject, bodyText, bodyHtml };
+}
+
+/**
+ * Sends the customer confirmation email. Never throws; returns an honest result.
+ * Skipped (with sent:false, errorCode:'customer_email_invalid') when the customer
+ * address is missing/invalid.
+ */
+export async function sendInquiryCustomerConfirmationEmail(params: {
+  inquiry: InquiryEmailPayloadSnapshot;
+  settings?: WebsiteSettings;
+}): Promise<EmailSendResult> {
+  const { inquiry, settings } = params;
+  const emailCheck = validateRecipientEmail(inquiry.email);
+  const payload = buildInquiryCustomerConfirmationEmail({
+    inquiry,
+    companyName: settings?.companyName,
+    companyPhone: settings?.phone,
+    companyEmail: settings?.email,
+  });
+
+  if (!emailCheck.valid) {
+    return {
+      sent: false,
+      provider: 'SMTP',
+      subject: payload.subject,
+      recipientEmail: String(inquiry.email || ''),
+      error: emailCheck.error || 'Customer email address is invalid.',
+      errorCode: 'customer_email_invalid',
+      retryable: false,
+    };
+  }
+
+  if (!isInquiryEmailTransportConfigured()) {
+    return {
+      sent: false,
+      provider: 'SMTP (Not Configured)',
+      subject: payload.subject,
+      recipientEmail: emailCheck.normalized,
+      error: 'Backend SMTP server credentials are not configured.',
+      errorCode: 'smtp_not_configured',
+      retryable: false,
+    };
+  }
+
+  const result = await sendSmtpMail({
+    from: resolveSmtpFromAddress(settings),
+    to: emailCheck.normalized,
+    subject: payload.subject,
+    text: payload.bodyText,
+    html: payload.bodyHtml,
+  });
+
+  if (result.sent) {
+    return {
+      sent: true,
+      provider: 'SMTP',
+      subject: payload.subject,
+      recipientEmail: emailCheck.normalized,
+      messageId: result.messageId,
+    };
+  }
+
+  return {
+    sent: false,
+    provider: result.errorCode === 'smtp_not_configured' ? 'SMTP (Not Configured)' : 'SMTP',
+    subject: payload.subject,
+    recipientEmail: emailCheck.normalized,
+    error: result.error,
+    errorCode: result.errorCode,
+    retryable: isRetryableSmtpErrorCode(result.errorCode),
+  };
+}

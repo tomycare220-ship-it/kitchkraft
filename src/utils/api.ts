@@ -1,4 +1,4 @@
-import {
+﻿import {
   Product,
   Category,
   Order,
@@ -649,17 +649,23 @@ export const api = {
     equipmentInterest?: string;
     productId?: string;
     productName?: string;
+    quantity?: string;
     source?: 'Website Inquiry' | 'Custom Fabrication Enquiry' | '3D Showroom Enquiry' | 'Industrial Machinery Enquiry' | 'Product Enquiry';
     requirements: string;
+    /** Honeypot field — must stay empty for genuine customers. */
+    website?: string;
   }): Promise<{
     success: boolean;
     leadId: string;
     message: string;
+    customerMessage?: string;
     emailNotification?: {
       status: 'sent' | 'failed' | 'disabled';
       logId?: string;
       errorCode?: string;
       recipientEmail?: string;
+      retryable?: boolean;
+      customerConfirmation?: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string };
     };
   }> {
     const res = await fetch('/api/inquiries', {
@@ -4003,6 +4009,355 @@ export const api = {
     return data.refund;
   },
 
+  // ============================================================================
+  // CUSTOMER COMPLAINTS, RESOLUTIONS, REFUND TASKS & SETTINGS
+  // ============================================================================
+
+  async getComplaintConfig(): Promise<{
+    complaintWindowMinutes: number;
+    categories: Array<{ key: string; label: string }>;
+    allowedImageFormats: string[];
+    maxImagesPerComplaint: number;
+    maxImageSizeMb: number;
+    exchangeEnabled: boolean;
+    serviceEnabled: boolean;
+    refundEnabled: boolean;
+    grievanceOfficerName: string;
+    grievanceOfficerEmail: string;
+    grievanceOfficerPhone: string;
+    serverTime: string;
+  }> {
+    const res = await fetch('/api/complaints/config', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaint configuration');
+    return data;
+  },
+
+  async getOrderComplaintSnapshot(orderId: string): Promise<import('../types').OrderComplaintSnapshot> {
+    const res = await fetch(`/api/complaints/order/${encodeURIComponent(orderId)}`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaint eligibility');
+    return data;
+  },
+
+  async submitComplaint(payload: {
+    orderId: string;
+    orderItemId?: string;
+    category: string;
+    message: string;
+    images: Array<{ name: string; dataUrl: string }>;
+    idempotencyKey?: string;
+  }): Promise<{
+    complaint: any;
+    snapshot: import('../types').OrderComplaintSnapshot;
+    serverTime: string;
+  }> {
+    const res = await fetch('/api/complaints', {
+      method: 'POST',
+      headers: authHeaders({
+        'Content-Type': 'application/json',
+        ...(payload.idempotencyKey ? { 'X-Idempotency-Key': payload.idempotencyKey } : {}),
+      }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Failed to submit complaint');
+      err.code = data.code;
+      err.window = data.window;
+      throw err;
+    }
+    return data;
+  },
+
+  async getMyComplaints(): Promise<{
+    complaints: any[];
+    orderSnapshots: Record<string, import('../types').OrderComplaintSnapshot>;
+    serverTime: string;
+  }> {
+    const res = await fetch('/api/complaints/my', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load your complaints');
+    return data;
+  },
+
+  async getMyComplaint(id: string): Promise<{ complaint: any; serverTime: string }> {
+    const res = await fetch(`/api/complaints/my/${encodeURIComponent(id)}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaint');
+    return data;
+  },
+
+  async getAdminComplaints(params?: {
+    status?: string;
+    bucket?: string;
+    search?: string;
+    from?: string;
+    to?: string;
+    includeArchived?: boolean;
+  }): Promise<{ complaints: any[]; settings: import('../types').ComplaintSettings; serverTime: string }> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.bucket) qs.set('bucket', params.bucket);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.includeArchived) qs.set('includeArchived', '1');
+    const res = await fetch(`/api/admin/complaints${qs.toString() ? `?${qs}` : ''}`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaints');
+    return data;
+  },
+
+  async getAdminComplaint(id: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaint');
+    return data;
+  },
+
+  async getComplaintSettings(): Promise<{
+    settings: import('../types').ComplaintSettings;
+    history: import('../types').ComplaintSettingsChangeEntry[];
+  }> {
+    const res = await fetch('/api/admin/complaints/settings', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load complaint settings');
+    return data;
+  },
+
+  async updateComplaintSettings(updates: Partial<import('../types').ComplaintSettings>): Promise<{
+    settings: import('../types').ComplaintSettings;
+    history: import('../types').ComplaintSettingsChangeEntry[];
+  }> {
+    const res = await fetch('/api/admin/complaints/settings', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(updates),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update complaint settings');
+    return data;
+  },
+
+  async getComplaintStaffOptions(): Promise<{ employees: import('../types').PublicEmployeeAccount[] }> {
+    const res = await fetch('/api/admin/complaints/staff-options', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load staff options');
+    return data;
+  },
+
+  async addComplaintInternalNote(id: string, note: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/internal-notes`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save internal note');
+    return data.complaint;
+  },
+
+  async updateComplaintStatus(id: string, payload: {
+    status?: string;
+    expectedVersion?: number;
+    note?: string;
+    assignedToId?: string;
+    assignedTeam?: string;
+    requiresCustomerInfo?: string;
+  }): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Failed to update complaint');
+      err.code = data.code;
+      throw err;
+    }
+    return data.complaint;
+  },
+
+  async recommendComplaintResolution(id: string, payload: {
+    resolutionType: 'exchange' | 'service' | 'refund';
+    note?: string;
+    expectedVersion?: number;
+  }): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/recommend`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to recommend resolution');
+    return data.complaint;
+  },
+
+  async forwardComplaintToAdmin(id: string, note: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/forward`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to forward complaint');
+    return data.complaint;
+  },
+
+  async returnComplaintForVerification(id: string, note: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/return-for-verification`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to return complaint');
+    return data.complaint;
+  },
+
+  async rejectComplaint(id: string, reason: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reason }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to reject complaint');
+    return data.complaint;
+  },
+
+  async approveComplaintResolution(id: string, payload: any): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Failed to approve resolution');
+      err.code = data.code;
+      throw err;
+    }
+    return data.complaint;
+  },
+
+  async publishComplaintCustomerResponse(id: string, message: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/customer-response`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ message }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to publish response');
+    return data.complaint;
+  },
+
+  async updateComplaintExchange(id: string, payload: any): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/exchange`, {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update exchange');
+    return data.complaint;
+  },
+
+  async updateComplaintService(id: string, payload: any): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/service`, {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update service');
+    return data.complaint;
+  },
+
+  async closeComplaint(id: string, payload: { note?: string; resolutionType?: string }): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/close`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to close complaint');
+    return data.complaint;
+  },
+
+  async archiveComplaint(id: string, reason: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reason }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to archive complaint');
+    return data.complaint;
+  },
+
+  async retryComplaintNotification(notificationId: string): Promise<any> {
+    const res = await fetch(`/api/admin/complaints/notifications/${encodeURIComponent(notificationId)}/retry`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to retry notification');
+    return data.notification;
+  },
+
+  async getDeletionLogs(): Promise<import('../types').RecordDeletionLogEntry[]> {
+    const res = await fetch('/api/admin/complaints/deletion-logs', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load deletion logs');
+    return data.logs || [];
+  },
+
+  async getRefundTasks(params?: { status?: string; search?: string }): Promise<{
+    tasks: import('../types').RefundRequestRecord[];
+    complaints: Record<string, any>;
+    settings: import('../types').ComplaintSettings;
+    canExecute: boolean;
+    canApprove: boolean;
+    serverTime: string;
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.search) qs.set('search', params.search);
+    const res = await fetch(`/api/admin/refunds/tasks${qs.toString() ? `?${qs}` : ''}`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load refund tasks');
+    return data;
+  },
+
+  async executeRefundTask(id: string, payload: {
+    action: 'execute' | 'mark_failed' | 'cancel';
+    bankRefundReference?: string;
+    remarks?: string;
+    idempotencyKey?: string;
+  }): Promise<{ refundRequest: import('../types').RefundRequestRecord }> {
+    const res = await fetch(`/api/admin/refunds/tasks/${encodeURIComponent(id)}/execute`, {
+      method: 'POST',
+      headers: authHeaders({
+        'Content-Type': 'application/json',
+        ...(payload.idempotencyKey ? { 'X-Idempotency-Key': payload.idempotencyKey } : {}),
+      }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Refund execution failed');
+    return data;
+  },
+
   async getAdminWebhookLogs(): Promise<RazorpayWebhookEventLog[]> {
     const res = await fetch('/api/admin/payments/webhooks', { headers: authHeaders() });
     const data = await res.json();
@@ -4725,6 +5080,17 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to delete order');
+    return data;
+  },
+
+  /** Customer: remove an order from their own Order History (soft hide; record preserved). */
+  async hideCustomerOrder(orderId: string): Promise<{ success: boolean; orderId: string; orderNumber: string }> {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/customer`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not remove the order.');
     return data;
   },
 

@@ -400,11 +400,16 @@ export interface OrderRealtimeEvent {
     | 'administration:updated'
     | 'product:updated'
     | 'stock:updated'
-    | 'catalogue:updated';
+    | 'catalogue:updated'
+    // Complaint & refund workflow events
+    | 'complaint:updated'
+    | 'complaint:notification'
+    | 'refund:updated';
   order?: Order;
   invoice?: Invoice;
   statusEntry?: OrderStatusHistoryEntry;
   emailNotification?: OrderEmailNotification;
+  complaint?: ComplaintRecord;
   actorName?: string;
   /** Owner email used by the realtime hub to route customer-scoped events. */
   customerEmail?: string;
@@ -477,6 +482,11 @@ export interface Order {
   cancelledAt?: string;
   cancelledBy?: string;
   updatedBy?: string;
+  /** ISO timestamp when the customer chose "Remove from My Orders" (hides from the
+   *  customer's list only — staff still see the full record for finance/audit). */
+  hiddenForCustomerAt?: string;
+  /** Delivered orders are locked for normal processing. Admin permission can unlock only the complaint window. */
+  deliveryLocked?: boolean;
 }
 
 export interface QuotationItem {
@@ -1357,6 +1367,8 @@ export interface InquiryEmailPayloadSnapshot {
   message: string;
   submittedAt: string;
   source?: string;
+  /** Optional order quantity requested by the customer (e.g. "2", "5 units"). */
+  quantity?: string;
 }
 
 export type InquiryEmailDeliveryStatus = 'sent' | 'failed' | 'disabled';
@@ -1390,6 +1402,8 @@ export interface EmailConnectionStatus {
   fromAddress?: string;
   statusLabel: string;
   detail: string;
+  /** Names of missing environment variables only (never values/credentials). */
+  missingEnv?: string[];
 }
 
 export type IceCreamSectionKey = 'small_scale' | 'medium_scale' | 'vending_mobile';
@@ -1566,7 +1580,14 @@ export type EmployeePermission =
   | 'admin_shifts.manage'
   | 'user_profiles.view'
   | 'user_profiles.manage'
-  | 'user_profiles.status';
+  | 'user_profiles.status'
+  // Customer complaints, resolutions & refund governance
+  | 'complaints.view'
+  | 'complaints.verify'
+  | 'complaints.approve'
+  | 'complaints.settings'
+  | 'refunds.approve'
+  | 'refunds.execute';
 
 export type UnifiedUserAccountType = 'employee' | 'staff' | 'customer';
 
@@ -4922,3 +4943,360 @@ export interface ChefWelcomeManagerState {
 
 
 
+// ============================================================================
+// CUSTOMER COMPLAINTS, RESOLUTIONS, REFUND WORKFLOW & RECORD GOVERNANCE
+// ============================================================================
+
+export type ComplaintCategoryKey =
+  | 'product-damage'
+  | 'manufacturing-defect'
+  | 'missing-item'
+  | 'wrong-product'
+  | 'delivery-damage'
+  | 'installation-service'
+  | 'other';
+
+export type ComplaintStatusKey =
+  | 'processing'
+  | 'pending-verification'
+  | 'under-review'
+  | 'exchange-requested'
+  | 'exchange-approved'
+  | 'service-requested'
+  | 'service-approved'
+  | 'refund-requested'
+  | 'refund-approved'
+  | 'awaiting-accounts'
+  | 'awaiting-customer'
+  | 'resolved'
+  | 'rejected'
+  | 'closed';
+
+export type ComplaintResolutionType = 'exchange' | 'service' | 'refund';
+
+export type ComplaintResolutionStatusKey =
+  | 'Submitted'
+  | 'Verification'
+  | 'Approved'
+  | 'Processing'
+  | 'Awaiting Action'
+  | 'Completed'
+  | 'Customer Notified'
+  | 'Closed'
+  | 'Rejected';
+
+export interface ComplaintAttachmentRecord {
+  id: string;
+  complaintId: string;
+  storedFileName: string;
+  originalFileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  uploadedByRole: string;
+}
+
+export interface ComplaintPublicAttachment {
+  id: string;
+  originalFileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  uploadedAt: string;
+}
+
+export interface ComplaintMessageRecord {
+  id: string;
+  complaintId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface ComplaintInternalNoteRecord {
+  id: string;
+  complaintId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ComplaintAssignmentRecord {
+  id: string;
+  complaintId: string;
+  assigneeId: string;
+  assigneeName: string;
+  assigneeRole: string;
+  team: 'sales' | 'service' | 'accounts' | 'admin';
+  note?: string;
+  assignedBy: string;
+  assignedAt: string;
+}
+
+export interface ComplaintVerificationRecord {
+  id: string;
+  complaintId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  action:
+    | 'recommended'
+    | 'forwarded'
+    | 'approved'
+    | 'rejected'
+    | 'returned'
+    | 'closed'
+    | 'response_published'
+    | 'info_requested';
+  resolutionType?: ComplaintResolutionType;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ComplaintCustomerNotificationRecord {
+  id: string;
+  complaintId: string;
+  orderId?: string;
+  customerId: string;
+  customerEmail: string;
+  channel: 'email' | 'in_app';
+  event: string;
+  subject: string;
+  body: string;
+  status: 'Logged' | 'Sent' | 'Failed';
+  errorMessage?: string;
+  attempts: number;
+  lastAttemptAt: string;
+  createdAt: string;
+}
+
+export interface ExchangeRecord {
+  id: string;
+  complaintId: string;
+  orderId: string;
+  orderNumber: string;
+  productName: string;
+  productId?: string;
+  reason: string;
+  oldProductDetails: string;
+  replacementProductName: string;
+  replacementProductDetails: string;
+  pickupRequirement: string;
+  replacementDispatch: string;
+  replacementTrackingNumber?: string;
+  replacementDeliveredAt?: string;
+  status: ComplaintResolutionStatusKey;
+  createdAt: string;
+  updatedAt: string;
+  history: Array<{ at: string; actor: string; actorRole: string; status: string; note?: string }>;
+}
+
+export interface ServiceRecord {
+  id: string;
+  complaintId: string;
+  orderId: string;
+  orderNumber: string;
+  serviceType: string;
+  description: string;
+  technicianTeam: string;
+  scheduledVisit?: string;
+  completionDate?: string;
+  imageUrls: string[];
+  customerVisibleUpdates: Array<{ at: string; message: string; author: string }>;
+  status: ComplaintResolutionStatusKey;
+  createdAt: string;
+  updatedAt: string;
+  history: Array<{ at: string; actor: string; actorRole: string; status: string; note?: string }>;
+}
+
+export interface RefundRequestRecord {
+  id: string;
+  complaintId: string;
+  orderId: string;
+  orderNumber: string;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  paymentTransactionId?: string;
+  paymentTransactionNumber?: string;
+  paymentMethodLabel?: string;
+  originalPaymentMethod?: string;
+  requestedAmount: number;
+  approvedAmount?: number;
+  reason: string;
+  status: 'Requested' | 'Approved' | 'Rejected' | 'Awaiting Accounts' | 'Processing' | 'Completed' | 'Failed' | 'Cancelled';
+  requestedBy: string;
+  requestedAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  approvalNote?: string;
+  executedBy?: string;
+  executedAt?: string;
+  executionMode?: 'razorpay' | 'manual';
+  gatewayRefundId?: string;
+  bankRefundReference?: string;
+  transactionReference?: string;
+  idempotencyKey?: string;
+  failureReason?: string;
+  processedAmount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ComplaintRecord {
+  id: string;
+  ticketNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  orderId: string;
+  orderNumber: string;
+  orderItemId?: string;
+  productId?: string;
+  productName: string;
+  quantity?: number;
+  deliveryDate?: string;
+  complaintDeadlineAt?: string;
+  category: ComplaintCategoryKey;
+  message: string;
+  status: ComplaintStatusKey;
+  resolutionType?: ComplaintResolutionType;
+  resolutionStatus?: ComplaintResolutionStatusKey;
+  resolutionRecordId?: string;
+  refundRequestId?: string;
+  paymentRefundId?: string;
+  responseSummary?: string;
+  latestCustomerResponse?: {
+    message: string;
+    authorName: string;
+    authorRole: string;
+    publishedAt: string;
+  };
+  requiresCustomerInfo?: string;
+  assignedSalesManagerId?: string;
+  assignedSalesManagerName?: string;
+  verificationUserId?: string;
+  verificationUserName?: string;
+  verifiedAt?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  rejectionReason?: string;
+  archived?: boolean;
+  archivedAt?: string;
+  archivedBy?: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ComplaintAdminRecord extends ComplaintRecord {
+  attachments: ComplaintPublicAttachment[];
+  customerMessages: ComplaintMessageRecord[];
+  internalNotes: ComplaintInternalNoteRecord[];
+  verifications: ComplaintVerificationRecord[];
+  assignments: ComplaintAssignmentRecord[];
+  refundRequest?: RefundRequestRecord | null;
+  exchangeRecord?: ExchangeRecord | null;
+  serviceRecord?: ServiceRecord | null;
+  notifications: ComplaintCustomerNotificationRecord[];
+}
+
+export interface OrderComplaintSnapshot {
+  orderId: string;
+  orderNumber: string;
+  deliveredAt?: string;
+  deliveredAtIso?: string;
+  complaintDeadlineAt?: string;
+  windowMinutes: number;
+  canComplain: boolean;
+  minutesRemaining?: number;
+  secondsRemaining?: number;
+  deadlinePassed: boolean;
+  complaints: Array<{
+    id: string;
+    ticketNumber: string;
+    category: ComplaintCategoryKey;
+    status: ComplaintStatusKey;
+    createdAt: string;
+    resolutionType?: ComplaintResolutionType;
+    resolutionStatus?: ComplaintResolutionStatusKey;
+    latestCustomerResponse?: { message: string; publishedAt: string; authorName: string; authorRole: string };
+    responseSummary?: string;
+    refundStatus?: string;
+    attachments: ComplaintPublicAttachment[];
+  }>;
+  alreadyComplained: boolean;
+  additionalComplaintAllowed?: boolean;
+}
+
+export interface ComplaintSettings {
+  complaintWindowMinutes: number;
+  complaintCategories: Array<{ key: ComplaintCategoryKey; label: string; enabled: boolean }>;
+  allowedImageFormats: string[];
+  maxImagesPerComplaint: number;
+  maxImageSizeMb: number;
+  autoAssignSalesManager: boolean;
+  notifySuperAdmin: boolean;
+  notifySalesManager: boolean;
+  exchangeEnabled: boolean;
+  serviceEnabled: boolean;
+  refundEnabled: boolean;
+  accountsRefundButtonEnabled: boolean;
+  deletionPermissions: {
+    softDeleteEnabled: boolean;
+    allowStaffArchive: boolean;
+    allowCustomerHide: boolean;
+  };
+  customerDeletionPermissions: {
+    allowCustomerHideOrders: boolean;
+    allowCustomerDeleteAddresses: boolean;
+  };
+  escalationReminderHours: number;
+  grievanceOfficerName: string;
+  grievanceOfficerEmail: string;
+  grievanceOfficerPhone: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ComplaintSettingsChangeEntry {
+  id: string;
+  at: string;
+  actorName: string;
+  actorRole: string;
+  changes: Array<{ field: string; before: string; after: string }>;
+}
+
+export interface RecordDeletionLogEntry {
+  id: string;
+  entityType: string;
+  entityId: string;
+  recordLabel: string;
+  action: 'soft_delete' | 'hard_delete' | 'archive' | 'cancel' | 'void' | 'reverse' | 'restore' | 'hide';
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  reason?: string;
+  timestamp: string;
+}
+
+export interface RefundReceiptRecord {
+  id: string;
+  refundId: string;
+  receiptNumber: string;
+  orderId: string;
+  orderNumber: string;
+  complaintId?: string;
+  complaintTicket?: string;
+  amount: number;
+  mode: 'razorpay' | 'manual';
+  reference: string;
+  issuedAt: string;
+  issuedBy: string;
+}

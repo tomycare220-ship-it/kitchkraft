@@ -184,6 +184,7 @@ const EnquiryConfirmationForm: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,13 +207,24 @@ const EnquiryConfirmationForm: React.FC<{
         productName: draft.productName,
         source: 'Product Enquiry',
         requirements: `[${draft.kindLabel}] ${draft.subject}\n${message.trim()}`,
+        website: websiteHoneypot,
       });
       setSubmitted(true);
+      const emailSent = res.emailNotification?.status === 'sent';
       onSubmitted?.(
-        res?.message || 'Your enquiry has been submitted. Our sales team will contact you shortly.'
+        emailSent
+          ? 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.'
+          : 'Thank you for contacting Kitchkraft. Our team will get back to you shortly. (Your enquiry is saved and visible to our sales team.)'
       );
     } catch (err: any) {
-      setError(err?.message || 'Could not submit your enquiry. Please try again.');
+      // Preserve the entered details so the customer can retry.
+      setError(
+        err?.duplicate
+          ? err.message || 'This enquiry was already submitted moments ago.'
+          : err?.status === 429
+          ? 'Too many enquiries from this connection. Please wait a moment and try again.'
+          : err?.message || 'Could not submit your enquiry. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -250,6 +262,16 @@ const EnquiryConfirmationForm: React.FC<{
       <p className="text-[10.5px] text-slate-600">
         Review your details below. Nothing is sent until you press <strong>Confirm &amp; Send Enquiry</strong>.
       </p>
+      {/* Honeypot field — hidden from real users. */}
+      <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none">
+        <input
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          value={websiteHoneypot}
+          onChange={(e) => setWebsiteHoneypot(e.target.value)}
+        />
+      </div>
       <div className="grid grid-cols-2 gap-1.5">
         <input
           value={name}

@@ -72,12 +72,14 @@ export const CustomFabricationDetailView: React.FC<CustomFabricationDetailViewPr
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [enqError, setEnqError] = useState('');
   const [submittedRef, setSubmittedRef] = useState('');
+  const [enqEmailStatus, setEnqEmailStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
 
   useEffect(() => {
     setActiveImageIdx(0);
     setQuantity(1);
     setSelectedModelId(product.models && product.models.length > 0 ? product.models[0].id : '');
     setSubmittedRef('');
+    setEnqEmailStatus(null);
     setEnqError('');
   }, [product.id]);
 
@@ -168,6 +170,7 @@ export const CustomFabricationDetailView: React.FC<CustomFabricationDetailViewPr
         requirements: details,
       });
 
+      setEnqEmailStatus(res.emailNotification?.status || 'failed');
       setSubmittedRef(res.leadId || 'ENQ-LOGGED');
     } catch (err: any) {
       setEnqError(err.message || 'Failed to submit enquiry. Please try again.');
@@ -559,10 +562,22 @@ export const CustomFabricationDetailView: React.FC<CustomFabricationDetailViewPr
                 <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                   <CheckCircle2 className="w-7 h-7" />
                 </div>
-                <h3 className="text-sm font-black text-slate-900">Enquiry Received</h3>
+                <h3 className="text-sm font-black text-slate-900">
+                  {enqEmailStatus === 'sent' ? 'Enquiry sent successfully' : 'Enquiry received'}
+                </h3>
+                <p className="text-sm font-semibold text-emerald-800" data-testid="detail-enquiry-success-message">
+                  Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+                </p>
                 <p className="text-xs text-slate-600">
-                  Your enquiry for <strong>{product.name}</strong> has been registered (Ref:{' '}
-                  <span className="font-mono font-bold text-slate-800">{submittedRef}</span>). Our sales engineer will contact you shortly.
+                  Your enquiry for <strong>{product.name}</strong> has been saved (Ref:{' '}
+                  <span className="font-mono font-bold text-slate-800">{submittedRef}</span>) and is visible to our sales team. Our sales engineer will contact you shortly.
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {enqEmailStatus === 'sent'
+                    ? 'Email notification: sent to the KitchKraft sales team.'
+                    : enqEmailStatus === 'disabled'
+                    ? 'Email notification: automatic alerts are currently turned off; our team will still see your enquiry in the dashboard.'
+                    : 'Email notification: not delivered yet — our team can still see your enquiry in the dashboard and will contact you shortly.'}
                 </p>
                 <button
                   type="button"

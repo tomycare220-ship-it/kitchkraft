@@ -19,6 +19,11 @@ export interface InquirySubmissionInput {
   productId?: unknown;
   productName?: unknown;
   estimatedBudget?: unknown;
+  quantity?: unknown;
+  /** Honeypot field: must stay empty for genuine humans. */
+  website?: unknown;
+  /** Alternate honeypot name (hidden form field). */
+  hp_website?: unknown;
 }
 
 export interface NormalizedInquirySubmission {
@@ -35,6 +40,7 @@ export interface NormalizedInquirySubmission {
   productId?: string;
   productName?: string;
   estimatedBudget: number;
+  quantity: string;
 }
 
 /** The only sources accepted by the CRM lead store — anything else falls back to Website Inquiry. */
@@ -78,10 +84,47 @@ const MAX_CITY = 120;
 const MAX_SUBJECT = 160;
 const MAX_MESSAGE = 4000;
 const MAX_PRODUCT_NAME = 200;
+const MAX_QUANTITY = 40;
 
+/**
+ * Sanitises free-text form input: strips NUL bytes, control characters (keeping
+ * newlines and tabs for multi-line messages) and trims surrounding whitespace.
+ * HTML is NOT stripped here — it is escaped at render time (email + UI) so the
+ * customer's text is preserved faithfully while staying XSS-safe.
+ */
 function clean(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value.replace(/\0/g, '').trim();
+  return value
+    .replace(/\0/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
+
+export interface HoneypotCheckResult {
+  /** True when a bot filled the hidden honeypot field. */
+  spam: boolean;
+}
+
+/**
+ * Honeypot spam check. Hidden fields named `website` / `hp_website` are invisible
+ * to real users (they are visually hidden and skipped by tab order) but bot form
+ * fillers commonly populate them. Any non-empty value is treated as spam.
+ */
+export function checkHoneypot(input: InquirySubmissionInput): HoneypotCheckResult {
+  const hp1 = clean(input.website);
+  const hp2 = clean(input.hp_website);
+  return { spam: Boolean(hp1 || hp2) };
+}
+
+/** Normalises an optional product quantity into a display string (digits + short unit). */
+export function normalizeQuantity(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  const text = clean(String(raw));
+  if (!text) return '';
+  // Accept "2", "5 pcs", "10 units", "3 nos" etc. — digits with an optional short unit.
+  if (!/^[0-9][0-9\s.,-]*([a-zA-Z]{1,12})?$/.test(text)) return '';
+  return text.slice(0, MAX_QUANTITY);
 }
 
 /** Accepts Indian 10-digit numbers, +91 prefixed, or any 8-15 digit international number. */
@@ -151,6 +194,7 @@ export function validateInquirySubmission(input: InquirySubmissionInput): Inquir
       productId: clean(input.productId) || undefined,
       productName: clean(input.productName) || undefined,
       estimatedBudget,
+      quantity: normalizeQuantity(input.quantity),
     },
   };
 }

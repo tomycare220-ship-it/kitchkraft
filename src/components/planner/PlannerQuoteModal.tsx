@@ -129,6 +129,9 @@ export const PlannerQuoteModal: React.FC<PlannerQuoteModalProps> = ({
                   {submittedEnquiryNo}
                 </span>
               </p>
+              <p className="text-sm font-semibold text-emerald-800 mt-2 max-w-md mx-auto">
+                Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+              </p>
               <p className="text-xs text-slate-600 mt-3 max-w-md mx-auto">
                 Your 2D layout, 3D preview snapshot, room dimensions, and selected equipment list ({items.length} units) have been saved to our KitchKraft Engineering &amp; Sales CRM. Our team will inspect your layout and share a formal GST quotation.
               </p>

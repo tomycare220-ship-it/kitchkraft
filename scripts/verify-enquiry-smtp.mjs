@@ -35,9 +35,24 @@ if (!allowNoAuth && !pass) missing.push('SMTP_PASS');
 console.log('SMTP host      :', host || '(missing)');
 console.log('SMTP port      :', port, '| secure:', secure);
 console.log('SMTP user      :', user ? user.slice(0, 4) + '***' : '(missing)');
-console.log('SMTP pass      :', pass ? 'set (hidden)' : '(missing)');
+console.log('SMTP pass      :', pass ? 'set (hidden, length ' + pass.length + ')' : '(missing)');
 console.log('SMTP from      :', from);
 console.log('Enquiry target :', recipient);
+
+// --- Pre-flight configuration checks (mirrors the server-side diagnostics) ---
+const fromAddr = (String(from).match(/<([^>\s]+@[^>\s]+)>/) || [])[1] || String(from).trim();
+const userAddr = String(user || '').trim();
+if (userAddr && fromAddr && fromAddr.toLowerCase() !== userAddr.toLowerCase()) {
+  console.warn('\n⚠️  SMTP_FROM (' + fromAddr + ') differs from SMTP_USER (' + userAddr + ').');
+  console.warn('   Most relays (Titan, Gmail) reject a sender that is not the authenticated mailbox.');
+  console.warn('   Set SMTP_FROM="KitchKraft Industries <' + userAddr + '>" (the setup script does this automatically).');
+}
+if (pass && pass.length < 8) {
+  console.warn('\n⚠️  SMTP_PASS is only ' + pass.length + ' characters — that looks like a placeholder, not a real mailbox password.');
+}
+if (pass && /^(ABcd@#12|changeme|password)$/i.test(pass)) {
+  console.warn('\n❌  SMTP_PASS equals the sample value from .env.example — it is NOT a valid mailbox password.');
+}
 
 if (!host || (!allowNoAuth && (!user || !pass))) {
   console.error('\n❌ SMTP is NOT configured in this environment (missing: ' + missing.join(', ') + ').');

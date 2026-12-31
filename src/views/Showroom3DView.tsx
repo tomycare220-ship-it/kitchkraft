@@ -974,9 +974,25 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
           `3D Showroom Quotation Request for ${selectedProduct.name} (${selectedProduct.sku}) — Configured Size: ${dimSummary}`,
       });
       setEnquirySuccessId(res.leadId || 'KK-SR-REGISTERED');
-      onNotify?.(`Enquiry submitted for ${selectedProduct.name}`, 'success');
+      // Reset the enquiry form after a successful submission.
+      setEnquiryForm({ name: '', companyName: '', phone: '', email: '', city: '', requirements: '' });
+      const emailSent = res.emailNotification?.status === 'sent';
+      onNotify?.(
+        emailSent
+          ? 'Thank you for contacting Kitchkraft. Our team will get back to you shortly.'
+          : 'Thank you for contacting Kitchkraft. Our team will get back to you shortly. (Your enquiry is saved and visible to our sales team.)',
+        'success'
+      );
     } catch (err: any) {
-      onNotify?.(err?.message || 'Failed to submit enquiry.', 'error');
+      // Preserve the entered details; only show an error.
+      onNotify?.(
+        err?.duplicate
+          ? err.message || 'This enquiry was already submitted moments ago.'
+          : err?.status === 429
+          ? 'Too many enquiries from this connection. Please wait a moment and try again.'
+          : err?.message || 'Failed to submit enquiry.',
+        'error'
+      );
     } finally {
       setEnquirySubmitting(false);
     }
@@ -1802,10 +1818,13 @@ export const Showroom3DView: React.FC<Showroom3DViewProps> = ({
             </div>
 
             {enquirySuccessId ? (
-              <div className="p-6 text-center space-y-4">
+              <div className="p-6 text-center space-y-4" data-testid="showroom-enquiry-success">
                 <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
                 <div>
-                  <h4 className="text-base font-extrabold text-slate-900">Enquiry Registered</h4>
+                  <h4 className="text-base font-extrabold text-slate-900">Enquiry sent successfully</h4>
+                  <p className="text-sm font-semibold text-emerald-800 mt-1" data-testid="showroom-enquiry-success-message">
+                    Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+                  </p>
                   <p className="text-xs text-slate-600 mt-1">
                     Reference ID: <span className="font-mono font-bold text-blue-700">{enquirySuccessId}</span>
                   </p>

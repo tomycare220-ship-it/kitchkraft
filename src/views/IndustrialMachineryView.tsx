@@ -156,6 +156,7 @@ export const IndustrialMachineryView: React.FC<IndustrialMachineryViewProps> = (
     notes: '',
   });
   const [quoteSuccess, setQuoteSuccess] = useState(false);
+  const [quoteEmailStatus, setQuoteEmailStatus] = useState<'sent' | 'failed' | 'disabled' | null>(null);
   const [quoteSubmitting, setQuoteSubmitting] = useState(false);
   const [quoteError, setQuoteError] = useState('');
 
@@ -472,45 +473,47 @@ export const IndustrialMachineryView: React.FC<IndustrialMachineryViewProps> = (
 
   const handleSubmitQuote = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (quoteSubmitting) return;
     if (!quoteFormData.name.trim() || !quoteFormData.phone.trim()) {
       setQuoteError('Please provide your full name and phone number.');
+      return;
+    }
+    if (!quoteFormData.email.trim()) {
+      setQuoteError('Please provide a valid email address so our team can send you the quotation.');
       return;
     }
 
     setQuoteSubmitting(true);
     setQuoteError('');
     try {
-      const res = await fetch('/api/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: quoteFormData.name.trim(),
-          name: quoteFormData.name.trim(),
-          email: quoteFormData.email.trim() || 'enquiry@kitchkraft.in',
-          phone: quoteFormData.phone.trim(),
-          companyName: quoteFormData.company.trim(),
-          city: quoteFormData.city.trim(),
-          productId: quoteModalProduct?.id,
-          productName: quoteModalProduct?.name,
-          equipmentInterest: quoteModalProduct?.name,
-          source: 'Industrial Machinery Enquiry',
-          requirements: `Machine Inquiry for ${quoteModalProduct?.name} (SKU: ${quoteModalProduct?.sku}). Notes: ${quoteFormData.notes || 'Requested commercial quote & specifications.'}`,
-        }),
+      const res = await api.submitProductInquiry({
+        name: quoteFormData.name.trim(),
+        email: quoteFormData.email.trim(),
+        phone: quoteFormData.phone.trim(),
+        companyName: quoteFormData.company.trim() || undefined,
+        city: quoteFormData.city.trim() || undefined,
+        productId: quoteModalProduct?.id,
+        productName: quoteModalProduct?.name,
+        equipmentInterest: quoteModalProduct?.name,
+        source: 'Industrial Machinery Enquiry',
+        requirements: `Machine Inquiry for ${quoteModalProduct?.name} (SKU: ${quoteModalProduct?.sku}). Notes: ${quoteFormData.notes || 'Requested commercial quote & specifications.'}`,
       });
 
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || 'Failed to submit quotation request');
-      }
-
+      setQuoteEmailStatus(res.emailNotification?.status || 'failed');
       setQuoteSuccess(true);
+      setQuoteFormData({ name: '', email: '', phone: '', company: '', city: '', notes: '' });
       setTimeout(() => {
         setQuoteModalProduct(null);
         setQuoteSuccess(false);
-        setQuoteFormData({ name: '', email: '', phone: '', company: '', city: '', notes: '' });
-      }, 2200);
+      }, 4000);
     } catch (err: any) {
-      setQuoteError(err?.message || 'Unable to submit enquiry. Please try again.');
+      if (err?.duplicate) {
+        setQuoteError(err.message || 'This enquiry was already submitted moments ago.');
+      } else if (err?.status === 429) {
+        setQuoteError('Too many enquiries from this connection. Please wait a moment and try again.');
+      } else {
+        setQuoteError(err?.message || 'Unable to submit enquiry. Please try again.');
+      }
     } finally {
       setQuoteSubmitting(false);
     }
@@ -1299,13 +1302,18 @@ export const IndustrialMachineryView: React.FC<IndustrialMachineryViewProps> = (
             </div>
 
             {quoteSuccess ? (
-              <div className="py-10 text-center space-y-3">
+              <div className="py-10 text-center space-y-3" data-testid="industrial-quote-success">
                 <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-8 h-8" />
                 </div>
-                <h4 className="font-bold text-slate-900 text-lg">Inquiry Submitted Successfully!</h4>
+                <h4 className="font-bold text-slate-900 text-lg">Enquiry sent successfully</h4>
+                <p className="text-sm font-semibold text-emerald-800 max-w-xs mx-auto" data-testid="industrial-quote-success-message">
+                  Thank you for contacting Kitchkraft. Our team will get back to you shortly.
+                </p>
                 <p className="text-xs text-slate-600 max-w-xs mx-auto">
-                  Our industrial sales engineering department will contact you with detailed technical parameters, commercial pricing, and freight delivery timeline.
+                  {quoteEmailStatus === 'sent'
+                    ? 'Your enquiry has been emailed to our industrial sales engineering department.'
+                    : 'Your enquiry is saved and visible to our sales team. The automatic email could not be delivered right now — our team will still contact you shortly.'}
                 </p>
               </div>
             ) : (
@@ -1345,10 +1353,11 @@ export const IndustrialMachineryView: React.FC<IndustrialMachineryViewProps> = (
                   </div>
                   <div>
                     <label className="font-bold text-slate-700 block mb-1">
-                      Email Address
+                      Email Address *
                     </label>
                     <input
                       type="email"
+                      required
                       placeholder="e.g. factory@example.com"
                       value={quoteFormData.email}
                       onChange={(e) => setQuoteFormData({ ...quoteFormData, email: e.target.value })}

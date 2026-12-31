@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildInquiryDedupeKey,
+  checkHoneypot,
   isDuplicateRecentLead,
   normalizeInquirySource,
   normalizePhoneNumber,
+  normalizeQuantity,
   validateInquirySubmission,
 } from './inquiryValidation.ts';
 
@@ -91,6 +93,48 @@ test('buildInquiryDedupeKey is stable for whitespace/case differences', () => {
     message: 'need 4 burner range',
   });
   assert.notEqual(k1, k3);
+});
+
+test('validateInquirySubmission strips control characters from free text', () => {
+  const res = validateInquirySubmission({
+    name: 'Test\u0000 User\u0007',
+    email: 'test@example.com',
+    phone: '9999900000',
+    message: 'Need\u0001 a range\nSecond line',
+  });
+  assert.equal(res.valid, true);
+  assert.equal(res.value?.name, 'Test User');
+  assert.equal(res.value?.message, 'Need a range\nSecond line');
+});
+
+test('checkHoneypot flags a filled hidden field as spam and allows an empty one', () => {
+  assert.equal(checkHoneypot({}).spam, false);
+  assert.equal(checkHoneypot({ website: '' }).spam, false);
+  assert.equal(checkHoneypot({ website: '   ' }).spam, false);
+  assert.equal(checkHoneypot({ website: 'https://spam.example' }).spam, true);
+  assert.equal(checkHoneypot({ hp_website: 'bot' }).spam, true);
+});
+
+test('normalizeQuantity accepts short quantity text and rejects garbage', () => {
+  assert.equal(normalizeQuantity('2'), '2');
+  assert.equal(normalizeQuantity('5 units'), '5 units');
+  assert.equal(normalizeQuantity(' 10 pcs '), '10 pcs');
+  assert.equal(normalizeQuantity('<script>alert(1)</script>'), '');
+  assert.equal(normalizeQuantity('lots and lots of stuff'), '');
+  assert.equal(normalizeQuantity(''), '');
+});
+
+test('validateInquirySubmission carries quantity into the normalised result', () => {
+  const res = validateInquirySubmission({
+    name: 'Ramesh Kumar',
+    email: 'ramesh@example.com',
+    phone: '9876543210',
+    productName: 'Four Burner Range',
+    quantity: '3 units',
+    message: 'Need price.',
+  });
+  assert.equal(res.valid, true);
+  assert.equal(res.value?.quantity, '3 units');
 });
 
 test('isDuplicateRecentLead blocks a repeat inside the window and allows older/other ones', () => {
