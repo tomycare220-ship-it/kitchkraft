@@ -77,6 +77,9 @@
   ClientTestimonial,
   TestimonialsDisplaySettings,
   TestimonialStatus,
+  TrustedBrand,
+  TrustedBrandsDisplaySettings,
+  ProductReview,
   StaffMember,
   StaffStatus,
   StaffWorkLocation,
@@ -401,6 +404,47 @@ export const api = {
     const res = await fetch('/api/admin/website/history', { headers: authHeaders() });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load website change history');
+    return data;
+  },
+
+  // Footer Management (Super Admin)
+  async getAdminFooterSettings(): Promise<{
+    footerSettings: import('../types').FooterSettings;
+    globalSettings: WebsiteGlobalSettings;
+    history: WebsiteChangeHistoryEntry[];
+  }> {
+    const res = await fetch('/api/admin/website/footer', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load footer management data');
+    return data;
+  },
+
+  async saveFooterSettings(
+    footerSettings: Partial<import('../types').FooterSettings>,
+    publish = true
+  ): Promise<{
+    footerSettings: import('../types').FooterSettings;
+    globalSettings: WebsiteGlobalSettings;
+    publishedBundle: PublishedWebsiteBundle;
+    history: WebsiteChangeHistoryEntry[];
+  }> {
+    const res = await fetch('/api/admin/website/footer', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ footerSettings, publish }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save footer settings');
+    return data;
+  },
+
+  async getPublicFooterSettings(): Promise<{
+    footerSettings: import('../types').FooterSettings | null;
+    globalSettings: WebsiteGlobalSettings;
+  }> {
+    const res = await fetch('/api/website/footer');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load footer settings');
     return data;
   },
 
@@ -1453,8 +1497,22 @@ export const api = {
     name: string;
     email: string;
     phone: string;
+    altPhone?: string;
+    dateOfBirth?: string;
     companyName: string;
+    businessType?: string;
     gstin: string;
+    panNumber?: string;
+    businessAddress?: string;
+    billingAddress?: string;
+    shippingAddress?: string;
+    state?: string;
+    district?: string;
+    city?: string;
+    pinCode?: string;
+    customerCategory?: string;
+    profilePhotoUrl?: string;
+    accountStatus?: string;
     addresses: CustomerAddress[];
     createdAt?: string;
   }> {
@@ -2433,6 +2491,199 @@ export const api = {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to save testimonial display settings');
     return data.settings;
+  },
+
+  // --- Trusted Brands Management ---
+  async getPublicTrustedBrands(): Promise<{
+    brands: TrustedBrand[];
+    settings: TrustedBrandsDisplaySettings;
+  }> {
+    const res = await fetch('/api/trusted-brands');
+    if (!res.ok) throw new Error('Failed to load trusted brands');
+    return res.json();
+  },
+
+  async getAdminTrustedBrands(): Promise<{
+    brands: TrustedBrand[];
+    settings: TrustedBrandsDisplaySettings;
+  }> {
+    const res = await fetch('/api/admin/trusted-brands', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load brands');
+    return data;
+  },
+
+  async createTrustedBrand(payload: Partial<TrustedBrand>): Promise<TrustedBrand> {
+    const res = await fetch('/api/admin/trusted-brands', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to create brand');
+    return data.brand;
+  },
+
+  async updateTrustedBrand(id: string, payload: Partial<TrustedBrand>): Promise<TrustedBrand> {
+    const res = await fetch(`/api/admin/trusted-brands/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update brand');
+    return data.brand;
+  },
+
+  async deleteTrustedBrand(id: string): Promise<{ deletedId: string; name: string }> {
+    const res = await fetch(`/api/admin/trusted-brands/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to delete brand');
+    return data;
+  },
+
+  async reorderTrustedBrands(orderedIds: string[]): Promise<TrustedBrand[]> {
+    const res = await fetch('/api/admin/trusted-brands-reorder', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ orderedIds }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to reorder brands');
+    return data.brands;
+  },
+
+  async updateTrustedBrandsSettings(
+    updates: Partial<TrustedBrandsDisplaySettings>
+  ): Promise<TrustedBrandsDisplaySettings> {
+    const res = await fetch('/api/admin/trusted-brands-settings', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(updates),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update brand settings');
+    return data.settings;
+  },
+
+  async uploadBrandLogo(payload: { fileName: string; dataBase64: string }): Promise<{ url: string; fileName: string }> {
+    const res = await fetch('/api/uploads/brand-logo', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to upload brand logo');
+    return data;
+  },
+
+  // --- Customer Product Reviews ---
+  async getProductReviews(productId: string): Promise<{
+    reviews: ProductReview[];
+    averageRating: number;
+    reviewCount: number;
+  }> {
+    const res = await fetch(`/api/products/${encodeURIComponent(productId)}/reviews`);
+    return res.json();
+  },
+
+  async getReviewSummaries(productIds: string[]): Promise<Record<string, { averageRating: number; reviewCount: number }>> {
+    const res = await fetch('/api/products/review-summaries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productIds }),
+    });
+    return res.json();
+  },
+
+  async submitProductReview(
+    productId: string,
+    payload: { rating: number; title?: string; reviewText: string; images?: Array<{ url: string; fileName?: string; sizeBytes?: number }> }
+  ): Promise<ProductReview> {
+    const res = await fetch(`/api/products/${encodeURIComponent(productId)}/reviews`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to submit review');
+    return data.review;
+  },
+
+  async updateMyProductReview(
+    reviewId: string,
+    payload: { rating: number; title?: string; reviewText: string; images?: Array<{ url: string; fileName?: string }> }
+  ): Promise<ProductReview> {
+    const res = await fetch(`/api/products/reviews/${encodeURIComponent(reviewId)}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update review');
+    return data.review;
+  },
+
+  async getMyProductReviews(): Promise<ProductReview[]> {
+    const res = await fetch('/api/customer/my-reviews', { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load your reviews');
+    return data.reviews || [];
+  },
+
+  async uploadReviewImage(payload: { fileName: string; dataBase64: string }): Promise<{ url: string; fileName: string }> {
+    const res = await fetch('/api/uploads/review-image', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to upload image');
+    return data;
+  },
+
+  async getAdminProductReviews(filters?: { status?: string; verified?: string; rating?: number; search?: string }): Promise<{
+    reviews: ProductReview[];
+    summary: { total: number; pending: number; published: number; rejected: number; hidden: number; reported: number; productWise: Array<{ productId: string; productName: string; count: number }> };
+    permissions: { canModerate: boolean; canRespond: boolean };
+  }> {
+    const qs = new URLSearchParams();
+    if (filters?.status) qs.append('status', filters.status);
+    if (filters?.verified) qs.append('verified', filters.verified);
+    if (filters?.rating) qs.append('rating', String(filters.rating));
+    if (filters?.search) qs.append('search', filters.search);
+    const res = await fetch(`/api/admin/product-reviews?${qs.toString()}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load reviews');
+    return data;
+  },
+
+  async moderateProductReview(
+    reviewId: string,
+    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond',
+    payload: { reason?: string; responseText?: string } = {}
+  ): Promise<ProductReview> {
+    const res = await fetch(`/api/admin/product-reviews/${encodeURIComponent(reviewId)}/${action}`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update review');
+    return data.review;
+  },
+
+  async deleteProductReviewResponse(reviewId: string): Promise<ProductReview> {
+    const res = await fetch(`/api/admin/product-reviews/${encodeURIComponent(reviewId)}/response`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to delete admin response');
+    return data.review;
   },
 
   // ==========================================
@@ -4977,6 +5228,8 @@ export const api = {
         invoicesCount: number;
         quotationsCount: number;
         totalOrderValue: number;
+        effectiveStatus: import('../types').CustomerAccountStatus;
+        lastActivityAt?: string;
       }
     >
   > {
@@ -4988,7 +5241,7 @@ export const api = {
 
   async updateAdminCustomer(
     id: string,
-    payload: Partial<Pick<import('../types').CustomerAccount, 'name' | 'email' | 'phone' | 'companyName' | 'gstin' | 'notes'>>
+    payload: Partial<import('../types').CustomerAccount> & { reason?: string }
   ): Promise<Omit<import('../types').CustomerAccount, 'passwordHash'>> {
     const res = await fetch(`/api/admin/customers/${encodeURIComponent(id)}`, {
       method: 'PUT',
@@ -4997,6 +5250,21 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to update customer');
+    return data.customer;
+  },
+
+  async setAdminCustomerStatus(
+    id: string,
+    status: import('../types').CustomerAccountStatus,
+    reason?: string
+  ): Promise<Omit<import('../types').CustomerAccount, 'passwordHash'>> {
+    const res = await fetch(`/api/admin/customers/${encodeURIComponent(id)}/status`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ status, reason }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update customer status');
     return data.customer;
   },
 

@@ -24,6 +24,8 @@ import {
   ClientTestimonial,
   Product,
   TestimonialsDisplaySettings,
+  TrustedBrand,
+  TrustedBrandsDisplaySettings,
   WebsiteCmsSectionContent,
   WebsitePageContent,
   WebsiteSettings,
@@ -32,6 +34,7 @@ import { CinematicHeroVideoLayer } from '../components/common/CinematicHeroVideo
 import { ProductCard } from '../components/shop/ProductCard';
 import { CmsPageSectionsRenderer } from '../components/common/CmsPageSectionsRenderer';
 import { VerifiedClientsTestimonialsCarousel } from '../components/common/VerifiedClientsTestimonialsCarousel';
+import { TrustedBrandsCarousel } from '../components/common/TrustedBrandsCarousel';
 import { getCompanyOffices, toMailtoHref, toTelHref } from '../utils/companyProfile';
 
 interface HomeViewProps {
@@ -44,6 +47,8 @@ interface HomeViewProps {
   pageContent?: WebsitePageContent | null;
   testimonials?: ClientTestimonial[];
   testimonialsSettings?: TestimonialsDisplaySettings | null;
+  trustedBrands?: TrustedBrand[];
+  trustedBrandsSettings?: TrustedBrandsDisplaySettings | null;
   onNavigate: (view: string, params?: any) => void;
   onAddToCart: (product: Product) => void;
   onViewProductDetails: (product: Product) => void;
@@ -140,6 +145,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   pageContent,
   testimonials = [],
   testimonialsSettings = null,
+  trustedBrands = [],
+  trustedBrandsSettings = null,
   onNavigate,
   onAddToCart,
   onViewProductDetails,
@@ -621,13 +628,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 justify-items-center gap-4 sm:gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 justify-items-stretch gap-4 sm:gap-6">
           {categories.map((cat) => (
             <button
               key={cat.id}
               type="button"
               onClick={() => onNavigate('catalog', { category: cat.id })}
-              className="kk-3d-card group relative w-full max-w-[500px] rounded-2xl overflow-hidden border border-slate-200 bg-white cursor-pointer flex flex-col text-left shadow-sm transition-[box-shadow,border-color] hover:border-blue-200 hover:shadow-xl hover:shadow-slate-900/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              className="kk-3d-card group relative w-full rounded-2xl overflow-hidden border border-slate-200 bg-white cursor-pointer flex flex-col text-left shadow-sm transition-[box-shadow,border-color] hover:border-blue-200 hover:shadow-xl hover:shadow-slate-900/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 h-full"
             >
               <div className="aspect-square w-full bg-slate-100 overflow-hidden relative">
                 <img
@@ -641,7 +648,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       ? `${BROCHURE_CATEGORY_TILES[cat.id]}-400.jpg 400w, ${BROCHURE_CATEGORY_TILES[cat.id]}-800.jpg 800w`
                       : undefined
                   }
-                  sizes="(min-width: 1536px) 500px, (min-width: 640px) 45vw, 100vw"
+                  sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"
                   alt={cat.name}
                   loading="lazy"
                   decoding="async"
@@ -981,14 +988,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Published Page-Wise CMS Sections (Commercial Kitchen, Industrial Setup, Services, Banners) */}
-      <CmsPageSectionsRenderer sections={pageContent?.sections} onNavigate={onNavigate} />
+      {/* Published Page-Wise CMS Sections (Commercial Kitchen, Industrial Setup, Services, Banners)
+          NOTE: The four "Industries & Culinary Sectors We Power" content blocks are intentionally
+          hidden from the Home Page display only (their data, pages, links and admin settings remain
+          fully intact). Any other enabled sections/banners still render here. */}
+      <CmsPageSectionsRenderer
+        sections={(pageContent?.sections || []).filter((s) => {
+          const hiddenHomeTypes = ['commercial_kitchen', 'industrial_setup', 'restaurant_interior', 'services'];
+          return !hiddenHomeTypes.includes(String(s.sectionType || ''));
+        })}
+        onNavigate={onNavigate}
+      />
 
       {/* Verified Hospitality & Industrial Clients — Live DB-Driven Carousel */}
       <VerifiedClientsTestimonialsCarousel
         testimonials={testimonials}
         settings={testimonialsSettings}
       />
+
+      {/* Trusted by Leading Brands — 1:1 Square 3D Logo Slider */}
+      <TrustedBrandsCarousel brands={trustedBrands} settings={trustedBrandsSettings} />
 
       {/* Factory Contact, Official Locations & Quick Hotline Banner */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6">

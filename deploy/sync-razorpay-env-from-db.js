@@ -82,7 +82,7 @@ function main() {
   const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
   const backup = `${ENV_FILE}.bak-razorpay-${stamp}`;
   fs.copyFileSync(ENV_FILE, backup);
-  try { fs.chmodSync(backup, 0o600); } catch {}
+  try { fs.chmodSync(backup, 0o600); } catch { }
 
   const out = [];
   const seen = new Set();
@@ -100,7 +100,7 @@ function main() {
     if (!seen.has(k)) out.push(`${k}="${v}"`);
   }
   fs.writeFileSync(ENV_FILE, out.join('\n').replace(/\n?$/, '\n'), 'utf8');
-  try { fs.chmodSync(ENV_FILE, 0o600); } catch {}
+  try { fs.chmodSync(ENV_FILE, 0o600); } catch { }
 
   console.log('Backup :', backup);
   console.log('Updated: RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, PAYMENT_LIVE_MODE_ENABLED');

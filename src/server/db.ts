@@ -24,6 +24,7 @@ import {
   IceCreamComparisonData,
   IceCreamPlantInquiry,
   CustomerAccount,
+  CustomerAccountStatus,
   CustomerAddress,
   AuthSessionRecord,
   WishlistEntry,
@@ -74,10 +75,15 @@ import {
   WebsitePageContent,
   WebsitePageRecord,
   WebsiteGlobalSettings,
+  FooterSettings,
   WebsiteChangeHistoryEntry,
   PublishedWebsiteBundle,
   AdminWebsiteBundle,
   ClientTestimonial,
+  TrustedBrand,
+  TrustedBrandsDisplaySettings,
+  ProductReview,
+  ProductReviewStatus,
   TestimonialsDisplaySettings,
   TestimonialStatus,
   StaffMember,
@@ -238,11 +244,13 @@ import {
 import {
   WEBSITE_PAGE_KEYS,
   WEBSITE_PAGE_META,
+  buildDefaultFooterSettings,
   buildDefaultWebsiteGlobalSettings,
   buildDefaultWebsitePages,
   isValidWebsitePageKey,
   sanitizeCmsHexColor,
   sanitizeCmsUrl,
+  sanitizeFooterSettings,
   sanitizeWebsitePageContent,
 } from '../utils/websitePages.ts';
 import {
@@ -370,6 +378,22 @@ import {
   validateTestimonialInput,
 } from '../utils/testimonials.ts';
 import {
+  DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS,
+  PRODUCT_REVIEW_MAX_IMAGES,
+  PRODUCT_REVIEW_TEXT_MAX,
+  PRODUCT_REVIEW_TITLE_MAX,
+  buildPublicReviewerDisplayName,
+  computeProductReviewSummary,
+  filterPublicBrands,
+  filterPublicProductReviews,
+  isValidReviewRating,
+  sanitizeBrandLogoUrl,
+  sanitizeTrustedBrandsDisplaySettings,
+  sortTrustedBrands,
+  validateBrandInput,
+  validateProductReviewInput,
+} from '../utils/brandsAndReviews.ts';
+import {
   DEFAULT_ADMINISTRATION_SETTINGS,
   DEFAULT_STAFF_DEPARTMENTS,
   DEFAULT_STAFF_DESIGNATIONS,
@@ -451,6 +475,9 @@ export interface DatabaseSchema {
   websiteHistory?: WebsiteChangeHistoryEntry[];
   testimonials?: ClientTestimonial[];
   testimonialsSettings?: TestimonialsDisplaySettings;
+  trustedBrands?: TrustedBrand[];
+  trustedBrandsSettings?: TrustedBrandsDisplaySettings;
+  productReviews?: ProductReview[];
   staffMembers?: StaffMemberRecord[];
   staffSequence?: number;
   /** Soft-deleted staff records (history preserved, restorable). */
@@ -1031,6 +1058,9 @@ class PersistentDatabase {
       websiteHistory: [],
       testimonials: undefined,
       testimonialsSettings: { ...DEFAULT_TESTIMONIALS_DISPLAY_SETTINGS },
+      trustedBrands: undefined,
+      trustedBrandsSettings: { ...DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS },
+      productReviews: [],
       userActivityLogs: [],
       complaintSettings: normalizeComplaintSettings(undefined),
       complaintSettingsHistory: [],
@@ -1301,6 +1331,7 @@ class PersistentDatabase {
             if (!parsed.websiteGlobalSettings || typeof parsed.websiteGlobalSettings !== 'object') {
               return fallbackGlobal;
             }
+            const fallbackFooter = fallbackGlobal.footerSettings || buildDefaultFooterSettings(migratedSettings, parsed.websiteCms?.published);
             return {
               ...fallbackGlobal,
               ...parsed.websiteGlobalSettings,
@@ -1316,6 +1347,9 @@ class PersistentDatabase {
               headingAnimation: normalizeHeadingAnimationSettings(
                 parsed.websiteGlobalSettings.headingAnimation
               ),
+              footerSettings: parsed.websiteGlobalSettings.footerSettings
+                ? sanitizeFooterSettings(parsed.websiteGlobalSettings.footerSettings, fallbackFooter)
+                : fallbackFooter,
             };
           })(),
           websiteHistory: Array.isArray(parsed.websiteHistory) ? parsed.websiteHistory : [],
@@ -1375,6 +1409,9 @@ class PersistentDatabase {
             typeof parsed.challanSequence === 'number' && parsed.challanSequence >= 0 ? parsed.challanSequence : 0,
           testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : undefined,
           testimonialsSettings: sanitizeTestimonialsDisplaySettings(parsed.testimonialsSettings),
+          trustedBrands: Array.isArray(parsed.trustedBrands) ? parsed.trustedBrands : undefined,
+          trustedBrandsSettings: sanitizeTrustedBrandsDisplaySettings(parsed.trustedBrandsSettings),
+          productReviews: Array.isArray(parsed.productReviews) ? parsed.productReviews : [],
           mediaAssets: Array.isArray(parsed.mediaAssets) ? parsed.mediaAssets : [],
           mediaSizeGuide:
             Array.isArray(parsed.mediaSizeGuide) && parsed.mediaSizeGuide.length > 0
@@ -4504,7 +4541,8 @@ class PersistentDatabase {
     if (record.role === 'customer') {
       const cust = this.data.customers.find((c) => c.id === record.userId);
       if (cust) {
-        if (cust.isActive === false) {
+        const block = this.getCustomerLoginBlockMessage(cust);
+        if (block) {
           delete this.data.sessions[token];
           void this.persist();
           return null;
@@ -4652,6 +4690,11 @@ class PersistentDatabase {
       };
     }
 
+    const loginBlock = this.getCustomerLoginBlockMessage(account);
+    if (loginBlock) {
+      return { success: false, error: loginBlock };
+    }
+
     // Transparently upgrade legacy SHA-256 hashes to per-user salted scrypt on successful verification
     if (!account.passwordHash.startsWith('scrypt:')) {
       account.passwordHash = hashEmployeePasswordScrypt(pwd);
@@ -4662,6 +4705,23 @@ class PersistentDatabase {
     const user = this.toUserSession(account);
     const token = await this.createSessionToken(user);
     return { success: true, user, token };
+  }
+
+  public getCustomerLoginBlockMessage(account: CustomerAccount): string | null {
+    const status = this.resolveCustomerStatus(account);
+    if (account.archived || status === 'Deleted / Archived') {
+      return 'This customer account has been archived/deactivated. Please contact KitchKraft support for assistance.';
+    }
+    if (status === 'Suspended') {
+      return 'Your account has been SUSPENDED by the administrator. Please contact KitchKraft support to reactivate your account.';
+    }
+    if (status === 'Inactive' || account.isActive === false) {
+      return 'Your customer account is inactive. Please contact KitchKraft support to activate your account.';
+    }
+    if (status === 'Pending Verification') {
+      return 'Your customer account is pending verification. Please contact KitchKraft support to complete verification.';
+    }
+    return null;
   }
 
   public async loginCustomerWithGoogle(
@@ -4697,6 +4757,11 @@ class PersistentDatabase {
         account.id,
         `Registered customer account with Google (${account.email})`
       );
+    }
+
+    const googleBlock = this.getCustomerLoginBlockMessage(account);
+    if (googleBlock) {
+      return { success: false, error: googleBlock };
     }
 
     account.lastLoginAt = new Date().toISOString();
@@ -6765,6 +6830,12 @@ class PersistentDatabase {
         this.data.websiteCms?.published
       );
     }
+    if (!this.data.websiteGlobalSettings.footerSettings) {
+      this.data.websiteGlobalSettings.footerSettings = buildDefaultFooterSettings(
+        this.data.settings,
+        this.data.websiteCms?.published
+      );
+    }
     if (!Array.isArray(this.data.websiteHistory)) {
       this.data.websiteHistory = [];
     }
@@ -7156,6 +7227,10 @@ class PersistentDatabase {
               updatedBy: actorName,
             })
           : normalizeHeadingAnimationSettings(prev.headingAnimation),
+      footerSettings:
+        updates.footerSettings !== undefined
+          ? sanitizeFooterSettings({ ...updates.footerSettings, updatedBy: actorName }, prev.footerSettings || buildDefaultFooterSettings(this.data.settings, this.data.websiteCms?.published))
+          : prev.footerSettings,
       updatedAt: now,
       updatedBy: actorName,
     };
@@ -7204,6 +7279,76 @@ class PersistentDatabase {
     );
     await this.persist();
     return { globalSettings: next, settings: this.data.settings };
+  }
+
+  /**
+   * Super Admin Footer Management: saves all footer sections/content/styles.
+   * Persisted immediately to the database so every website page reflects it.
+   */
+  public async saveFooterSettings(
+    updates: Partial<FooterSettings>,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin',
+    publish = true
+  ): Promise<{ footerSettings: FooterSettings; globalSettings: WebsiteGlobalSettings }> {
+    this.ensureWebsitePagesInitialized();
+    const prev = this.data.websiteGlobalSettings!;
+    const prevFooter = prev.footerSettings || buildDefaultFooterSettings(this.data.settings, this.data.websiteCms?.published);
+    const now = new Date().toISOString();
+    const sanitized = sanitizeFooterSettings({ ...updates, updatedBy: actorName }, prevFooter);
+    const nextFooter: FooterSettings = publish
+      ? { ...sanitized, updatedAt: now, updatedBy: actorName, publishedAt: now, publishedBy: actorName }
+      : sanitized;
+
+    const nextGlobal: WebsiteGlobalSettings = {
+      ...prev,
+      footerSettings: nextFooter,
+      footerAboutText: nextFooter.aboutText,
+      footerCopyright: `${nextFooter.copyrightText}`,
+      socialLinks: {
+        ...prev.socialLinks,
+        instagram: nextFooter.socialLinks.find((s) => s.icon === 'instagram')?.url || prev.socialLinks.instagram,
+        facebook: nextFooter.socialLinks.find((s) => s.icon === 'facebook')?.url || prev.socialLinks.facebook,
+        youtube: nextFooter.socialLinks.find((s) => s.icon === 'youtube')?.url || prev.socialLinks.youtube,
+      },
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    this.data.websiteGlobalSettings = nextGlobal;
+    if (this.data.websiteCms) {
+      this.data.websiteCms.published.footerAboutText = nextFooter.aboutText;
+      this.data.websiteCms.published.footerCopyright = nextFooter.copyrightText;
+      this.data.websiteCms.draft.footerAboutText = nextFooter.aboutText;
+      this.data.websiteCms.draft.footerCopyright = nextFooter.copyrightText;
+      this.data.websiteCms.published.socialLinks = { ...nextGlobal.socialLinks };
+      this.data.websiteCms.draft.socialLinks = { ...nextGlobal.socialLinks };
+    }
+    if (nextFooter.companyName && nextFooter.companyName !== this.data.settings.companyName) {
+      // Keep company identity synchronized when admin updates the footer company name.
+      this.data.settings = { ...this.data.settings, companyName: nextFooter.companyName };
+    }
+
+    this.appendWebsiteHistory({
+      actorName,
+      actorRole,
+      targetType: 'footer_settings',
+      targetKey: 'footer',
+      targetLabel: 'Website Footer',
+      action: publish ? 'Footer Published' : 'Footer Draft Saved',
+      summary: `Updated footer management (${nextFooter.bottomBarItems.length} bottom items, ${nextFooter.quickLinks.length} quick links, ${nextFooter.productLinks.length} product links).`,
+      previousSummary: `Sections: ${prevFooter.sections.filter((s) => s.enabled).length} enabled`,
+      updatedSummary: `Sections: ${nextFooter.sections.filter((s) => s.enabled).length} enabled`,
+    });
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      publish ? 'WEBSITE_FOOTER_PUBLISHED' : 'WEBSITE_FOOTER_SAVED',
+      'WebsiteFooterSettings',
+      'footer',
+      `Footer management ${publish ? 'published' : 'saved'} (${nextFooter.bottomBarItems.length} bottom items)`
+    );
+    await this.persist();
+    return { footerSettings: nextFooter, globalSettings: nextGlobal };
   }
 
   // =========================================================================
@@ -10279,6 +10424,473 @@ class PersistentDatabase {
     );
     await this.persist();
     return next;
+  }
+
+  // ==========================================
+  // TRUSTED BRANDS (Home Page "Trusted by Leading Brands" slider)
+  // ==========================================
+
+  private ensureTrustedBrandsHydrated(): void {
+    if (!Array.isArray(this.data.trustedBrands)) this.data.trustedBrands = [];
+    this.data.trustedBrandsSettings = sanitizeTrustedBrandsDisplaySettings(
+      this.data.trustedBrandsSettings,
+      DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS
+    );
+  }
+
+  public getPublicTrustedBrandsBundle(): {
+    brands: TrustedBrand[];
+    settings: TrustedBrandsDisplaySettings;
+  } {
+    this.ensureTrustedBrandsHydrated();
+    return {
+      brands: filterPublicBrands(this.data.trustedBrands || []),
+      settings: sanitizeTrustedBrandsDisplaySettings(this.data.trustedBrandsSettings),
+    };
+  }
+
+  public listAdminTrustedBrands(): {
+    brands: TrustedBrand[];
+    settings: TrustedBrandsDisplaySettings;
+  } {
+    this.ensureTrustedBrandsHydrated();
+    return {
+      brands: sortTrustedBrands(this.data.trustedBrands || []),
+      settings: sanitizeTrustedBrandsDisplaySettings(this.data.trustedBrandsSettings),
+    };
+  }
+
+  public async createTrustedBrand(
+    input: Partial<TrustedBrand>,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<TrustedBrand> {
+    this.ensureTrustedBrandsHydrated();
+    const validation = validateBrandInput(input);
+    if (!validation.valid) throw new Error(validation.errors[0] || 'Invalid brand input.');
+    const now = new Date().toISOString();
+    const list = this.data.trustedBrands || [];
+    const dup = list.find(
+      (b) => !b.archived && b.name.trim().toLowerCase() === String(input.name).trim().toLowerCase()
+    );
+    if (dup) throw new Error('A brand with this name already exists.');
+    const brand: TrustedBrand = {
+      id: `brand-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      name: String(input.name).trim(),
+      logoUrl: sanitizeBrandLogoUrl(input.logoUrl) || '',
+      websiteUrl: input.websiteUrl ? String(input.websiteUrl).trim().slice(0, 500) : undefined,
+      displayOrder: Number.isFinite(Number(input.displayOrder))
+        ? Number(input.displayOrder)
+        : list.length + 1,
+      status: input.status === 'Published' ? 'Published' : 'Draft',
+      archived: false,
+      createdAt: now,
+      createdBy: actorName,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    this.data.trustedBrands = sortTrustedBrands([...list, brand]);
+    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRAND_CREATED', 'TrustedBrand', brand.id, `Created brand ${brand.name}`);
+    await this.persist();
+    return brand;
+  }
+
+  public async updateTrustedBrand(
+    id: string,
+    input: Partial<TrustedBrand>,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<TrustedBrand> {
+    this.ensureTrustedBrandsHydrated();
+    const list = this.data.trustedBrands || [];
+    const idx = list.findIndex((b) => b.id === id);
+    if (idx < 0) throw new Error('Brand not found.');
+    const prev = list[idx];
+    const merged = { ...prev, ...input };
+    const validation = validateBrandInput(merged);
+    if (!validation.valid) throw new Error(validation.errors[0] || 'Invalid brand input.');
+    const now = new Date().toISOString();
+    const updated: TrustedBrand = {
+      ...prev,
+      name: String(merged.name || prev.name).trim(),
+      logoUrl: sanitizeBrandLogoUrl(merged.logoUrl) || prev.logoUrl,
+      websiteUrl: input.websiteUrl !== undefined ? (input.websiteUrl ? String(input.websiteUrl).trim().slice(0, 500) : undefined) : prev.websiteUrl,
+      displayOrder: Number.isFinite(Number(input.displayOrder)) ? Number(input.displayOrder) : prev.displayOrder,
+      status: input.status === 'Draft' ? 'Draft' : input.status === 'Published' ? 'Published' : prev.status,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    list[idx] = updated;
+    this.data.trustedBrands = sortTrustedBrands(list);
+    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRAND_UPDATED', 'TrustedBrand', id, `Updated brand ${updated.name}`);
+    await this.persist();
+    return updated;
+  }
+
+  public async deleteTrustedBrand(
+    id: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<{ deletedId: string; name: string }> {
+    this.ensureTrustedBrandsHydrated();
+    const list = this.data.trustedBrands || [];
+    const brand = list.find((b) => b.id === id);
+    if (!brand) throw new Error('Brand not found.');
+    this.data.trustedBrands = list.filter((b) => b.id !== id);
+    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRAND_DELETED', 'TrustedBrand', id, `Deleted brand ${brand.name}`);
+    await this.persist();
+    return { deletedId: id, name: brand.name };
+  }
+
+  public async reorderTrustedBrands(
+    orderedIds: string[],
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<TrustedBrand[]> {
+    this.ensureTrustedBrandsHydrated();
+    const list = this.data.trustedBrands || [];
+    const map = new Map(list.map((b) => [b.id, b]));
+    const reordered: TrustedBrand[] = [];
+    orderedIds.forEach((id, i) => {
+      const b = map.get(id);
+      if (b) {
+        b.displayOrder = i + 1;
+        reordered.push(b);
+        map.delete(id);
+      }
+    });
+    const remaining = [...map.values()];
+    remaining.sort((a, b) => (Number(a.displayOrder) || 0) - (Number(b.displayOrder) || 0));
+    remaining.forEach((b, i) => {
+      b.displayOrder = reordered.length + i + 1;
+      reordered.push(b);
+    });
+    this.data.trustedBrands = reordered;
+    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRANDS_REORDERED', 'TrustedBrand', 'order', `Reordered trusted brands`);
+    await this.persist();
+    return reordered;
+  }
+
+  public async updateTrustedBrandsSettings(
+    updates: Partial<TrustedBrandsDisplaySettings>,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<TrustedBrandsDisplaySettings> {
+    this.ensureTrustedBrandsHydrated();
+    const now = new Date().toISOString();
+    const next = sanitizeTrustedBrandsDisplaySettings(
+      { ...updates, updatedAt: now, updatedBy: actorName },
+      this.data.trustedBrandsSettings || DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS
+    );
+    this.data.trustedBrandsSettings = next;
+    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRANDS_SETTINGS_UPDATED', 'TrustedBrandsSettings', 'global', 'Updated Trusted Brands slider settings');
+    await this.persist();
+    return next;
+  }
+
+  // ==========================================
+  // CUSTOMER PRODUCT REVIEWS
+  // ==========================================
+
+  private ensureProductReviewsHydrated(): void {
+    if (!Array.isArray(this.data.productReviews)) this.data.productReviews = [];
+  }
+
+  public getPublicProductReviews(productId: string): {
+    reviews: ProductReview[];
+    averageRating: number;
+    reviewCount: number;
+  } {
+    this.ensureProductReviewsHydrated();
+    const reviews = filterPublicProductReviews(this.data.productReviews || [], productId);
+    const summary = computeProductReviewSummary(this.data.productReviews || [], productId);
+    return { reviews, averageRating: summary.averageRating, reviewCount: summary.reviewCount };
+  }
+
+  public getPublicReviewSummaries(productIds: string[]): Record<string, { averageRating: number; reviewCount: number }> {
+    this.ensureProductReviewsHydrated();
+    const out: Record<string, { averageRating: number; reviewCount: number }> = {};
+    for (const pid of productIds) {
+      out[pid] = computeProductReviewSummary(this.data.productReviews || [], pid);
+    }
+    return out;
+  }
+
+  private isCustomerVerifiedPurchaseForProduct(customerEmail: string, productId: string): { verified: boolean; orderId?: string } {
+    const emailLc = String(customerEmail || '').toLowerCase();
+    const orders = this.data.orders || [];
+    for (const o of orders) {
+      if (String(o.customer?.email || '').toLowerCase() !== emailLc) continue;
+      const items = (o.items || []) as Array<{ productId?: string; productName?: string }>;
+      const matched = items.find((it) => String(it.productId || '') === productId);
+      if (matched) return { verified: true, orderId: o.id };
+    }
+    return { verified: false };
+  }
+
+  public async submitProductReview(
+    customerId: string,
+    payload: { productId: string; rating: number; title?: string; reviewText: string; images?: Array<{ url: string; fileName?: string; sizeBytes?: number }> }
+  ): Promise<{ success: boolean; review?: ProductReview; error?: string }> {
+    this.ensureProductReviewsHydrated();
+    const customer = (this.data.customers || []).find((c) => c.id === customerId);
+    if (!customer) return { success: false, error: 'Customer account not found.' };
+    const product = (this.data.products || []).find((p) => p.id === payload.productId);
+    if (!product) return { success: false, error: 'Product not found.' };
+
+    const validation = validateProductReviewInput({ rating: payload.rating, title: payload.title, reviewText: payload.reviewText });
+    if (!validation.valid) return { success: false, error: validation.errors[0] };
+
+    const list = this.data.productReviews || [];
+    // Duplicate prevention: one active (non-deleted/non-rejected) review per customer per product
+    const existing = list.find(
+      (r) => r.productId === product.id && r.customerId === customer.id && !r.deleted && r.status !== 'Rejected'
+    );
+    if (existing) {
+      return { success: false, error: 'You have already submitted a review for this product. You can edit your existing review instead.' };
+    }
+
+    const images = (Array.isArray(payload.images) ? payload.images : [])
+      .slice(0, PRODUCT_REVIEW_MAX_IMAGES)
+      .map((img, idx) => ({
+        id: `rimg-${Date.now()}-${idx}`,
+        url: String(img.url || '').trim(),
+        fileName: img.fileName ? String(img.fileName).slice(0, 200) : undefined,
+        sizeBytes: Number(img.sizeBytes) || undefined,
+      }))
+      .filter((img) => /^(\/api\/uploads\/|https?:\/\/)/i.test(img.url));
+
+    const purchase = this.isCustomerVerifiedPurchaseForProduct(customer.email, product.id);
+    const now = new Date().toISOString();
+    const review: ProductReview = {
+      id: `rev-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      productId: product.id,
+      productName: product.name,
+      customerId: customer.id,
+      customerName: customer.name,
+      customerEmail: customer.email,
+      displayName: buildPublicReviewerDisplayName(customer.name),
+      rating: Number(payload.rating),
+      title: payload.title ? String(payload.title).trim().slice(0, PRODUCT_REVIEW_TITLE_MAX) : undefined,
+      reviewText: String(payload.reviewText).trim().slice(0, PRODUCT_REVIEW_TEXT_MAX),
+      images,
+      verifiedPurchase: purchase.verified,
+      orderId: purchase.orderId,
+      status: 'Pending Review',
+      moderationHistory: [
+        {
+          action: 'Submitted',
+          by: customer.name,
+          role: 'customer',
+          at: now,
+          detail: `Rating ${payload.rating}/5 submitted by customer`,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.productReviews = [review, ...list];
+    await this.addAuditLog(
+      customer.name,
+      'Customer',
+      'PRODUCT_REVIEW_SUBMITTED',
+      'ProductReview',
+      review.id,
+      `Submitted review for ${product.name} (${payload.rating}/5)`
+    );
+    await this.persist();
+    return { success: true, review };
+  }
+
+  public async updateOwnProductReview(
+    customerId: string,
+    reviewId: string,
+    payload: { rating?: number; title?: string; reviewText?: string; images?: Array<{ url: string; fileName?: string; sizeBytes?: number }> }
+  ): Promise<{ success: boolean; review?: ProductReview; error?: string }> {
+    this.ensureProductReviewsHydrated();
+    const list = this.data.productReviews || [];
+    const idx = list.findIndex((r) => r.id === reviewId);
+    if (idx < 0) return { success: false, error: 'Review not found.' };
+    const prev = list[idx];
+    if (prev.customerId !== customerId) return { success: false, error: 'You can only edit your own reviews.' };
+    if (prev.deleted) return { success: false, error: 'This review has been removed and cannot be edited.' };
+    const validation = validateProductReviewInput({ rating: payload.rating, title: payload.title, reviewText: payload.reviewText });
+    if (!validation.valid) return { success: false, error: validation.errors[0] };
+    const now = new Date().toISOString();
+    const images = Array.isArray(payload.images)
+      ? payload.images
+          .slice(0, PRODUCT_REVIEW_MAX_IMAGES)
+          .map((img, i) => ({ id: `rimg-${Date.now()}-${i}`, url: String(img.url || '').trim(), fileName: img.fileName, sizeBytes: img.sizeBytes }))
+          .filter((img) => /^(\/api\/uploads\/|https?:\/\/)/i.test(img.url))
+      : prev.images;
+    const updated: ProductReview = {
+      ...prev,
+      rating: Number(payload.rating),
+      title: payload.title ? String(payload.title).trim().slice(0, PRODUCT_REVIEW_TITLE_MAX) : prev.title,
+      reviewText: String(payload.reviewText).trim().slice(0, PRODUCT_REVIEW_TEXT_MAX),
+      images,
+      // Edited reviews go back to moderation for re-approval
+      status: 'Pending Review',
+      moderationHistory: [
+        ...(prev.moderationHistory || []),
+        { action: 'Edited by Customer', by: prev.customerName, role: 'customer', at: now, detail: 'Customer edited their review' },
+      ],
+      updatedAt: now,
+      updatedBy: prev.customerName,
+    };
+    list[idx] = updated;
+    await this.persist();
+    return { success: true, review: updated };
+  }
+
+  public listCustomerProductReviews(customerId: string): ProductReview[] {
+    this.ensureProductReviewsHydrated();
+    return (this.data.productReviews || [])
+      .filter((r) => r.customerId === customerId && !r.deleted)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  public listAdminProductReviews(filters?: {
+    status?: string;
+    verified?: string;
+    rating?: number;
+    search?: string;
+  }): {
+    reviews: ProductReview[];
+    summary: {
+      total: number;
+      pending: number;
+      published: number;
+      rejected: number;
+      hidden: number;
+      reported: number;
+      productWise: Array<{ productId: string; productName: string; count: number }>;
+    };
+  } {
+    this.ensureProductReviewsHydrated();
+    const all = (this.data.productReviews || []).filter((r) => !r.deleted);
+    const summary = {
+      total: all.length,
+      pending: all.filter((r) => r.status === 'Pending Review').length,
+      published: all.filter((r) => r.status === 'Published').length,
+      rejected: all.filter((r) => r.status === 'Rejected').length,
+      hidden: all.filter((r) => r.status === 'Hidden').length,
+      reported: all.filter((r) => r.status === 'Reported / Under Investigation').length,
+      productWise: (() => {
+        const map = new Map<string, { productId: string; productName: string; count: number }>();
+        for (const r of all) {
+          const k = r.productId;
+          const cur = map.get(k) || { productId: k, productName: r.productName, count: 0 };
+          cur.count += 1;
+          map.set(k, cur);
+        }
+        return Array.from(map.values()).sort((a, b) => b.count - a.count);
+      })(),
+    };
+    const q = String(filters?.search || '').trim().toLowerCase();
+    let filtered = all;
+    if (filters?.status && filters.status !== 'ALL') filtered = filtered.filter((r) => r.status === filters.status);
+    if (filters?.verified === 'verified') filtered = filtered.filter((r) => r.verifiedPurchase);
+    if (filters?.verified === 'unverified') filtered = filtered.filter((r) => !r.verifiedPurchase);
+    if (filters?.rating) filtered = filtered.filter((r) => Number(r.rating) === Number(filters.rating));
+    if (q) {
+      filtered = filtered.filter((r) =>
+        `${r.productName} ${r.productId} ${r.customerName} ${r.customerEmail} ${r.title || ''} ${r.reviewText}`
+          .toLowerCase()
+          .includes(q)
+      );
+    }
+    filtered = filtered.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return { reviews: filtered, summary };
+  }
+
+  private appendReviewHistory(review: ProductReview, entry: { action: string; by: string; role: string; reason?: string; detail?: string }): void {
+    const now = new Date().toISOString();
+    review.moderationHistory = [...(review.moderationHistory || []), { ...entry, at: now }];
+    review.updatedAt = now;
+    review.updatedBy = entry.by;
+  }
+
+  public async moderateProductReview(
+    reviewId: string,
+    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond',
+    payload: { reason?: string; responseText?: string },
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<ProductReview> {
+    this.ensureProductReviewsHydrated();
+    const list = this.data.productReviews || [];
+    const idx = list.findIndex((r) => r.id === reviewId);
+    if (idx < 0) throw new Error('Review not found.');
+    const review = list[idx];
+    const reason = payload.reason ? String(payload.reason).trim() : undefined;
+
+    if (action === 'delete') {
+      review.deleted = true;
+      review.deletedAt = new Date().toISOString();
+      review.deletedBy = actorName;
+      review.deletedReason = reason || 'Removed by admin';
+      this.appendReviewHistory(review, { action: 'Deleted (soft)', by: actorName, role: actorRole, reason: review.deletedReason });
+    } else if (action === 'restore') {
+      review.deleted = false;
+      review.deletedAt = undefined;
+      review.deletedBy = undefined;
+      review.deletedReason = undefined;
+      review.status = 'Pending Review';
+      this.appendReviewHistory(review, { action: 'Restored', by: actorName, role: actorRole, reason });
+    } else if (action === 'publish') {
+      review.status = 'Published';
+      review.moderationReason = reason;
+      this.appendReviewHistory(review, { action: 'Published', by: actorName, role: actorRole, reason });
+    } else if (action === 'reject') {
+      review.status = 'Rejected';
+      review.moderationReason = reason || 'Rejected for policy violation';
+      this.appendReviewHistory(review, { action: 'Rejected', by: actorName, role: actorRole, reason: review.moderationReason });
+    } else if (action === 'hide') {
+      review.status = 'Hidden';
+      review.moderationReason = reason || 'Hidden from public display';
+      this.appendReviewHistory(review, { action: 'Hidden', by: actorName, role: actorRole, reason: review.moderationReason });
+    } else if (action === 'unhide') {
+      review.status = 'Published';
+      review.moderationReason = undefined;
+      this.appendReviewHistory(review, { action: 'Unhidden / Published', by: actorName, role: actorRole, reason });
+    } else if (action === 'report') {
+      review.status = 'Reported / Under Investigation';
+      this.appendReviewHistory(review, { action: 'Reported / Under Investigation', by: actorName, role: actorRole, reason });
+    } else if (action === 'respond') {
+      const text = String(payload.responseText || '').trim();
+      if (text.length < 2) throw new Error('Admin response text is required.');
+      const now = new Date().toISOString();
+      review.adminResponse = {
+        text: text.slice(0, 1500),
+        respondedAt: now,
+        respondedBy: actorName,
+        respondedByRole: actorRole,
+      };
+      this.appendReviewHistory(review, { action: 'Admin Responded', by: actorName, role: actorRole, detail: text.slice(0, 200) });
+    }
+    list[idx] = review;
+    await this.addAuditLog(actorName, actorRole, 'PRODUCT_REVIEW_' + action.toUpperCase(), 'ProductReview', review.id, `${action} review for ${review.productName}${reason ? `: ${reason}` : ''}`);
+    await this.persist();
+    return review;
+  }
+
+  public async deleteProductReviewResponse(
+    reviewId: string,
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<ProductReview> {
+    this.ensureProductReviewsHydrated();
+    const list = this.data.productReviews || [];
+    const idx = list.findIndex((r) => r.id === reviewId);
+    if (idx < 0) throw new Error('Review not found.');
+    const review = list[idx];
+    review.adminResponse = undefined;
+    this.appendReviewHistory(review, { action: 'Admin Response Deleted', by: actorName, role: actorRole });
+    list[idx] = review;
+    await this.addAuditLog(actorName, actorRole, 'PRODUCT_REVIEW_RESPONSE_DELETED', 'ProductReview', review.id, `Deleted admin response for ${review.productName}`);
+    await this.persist();
+    return review;
   }
 
   // ==========================================
@@ -15893,12 +16505,36 @@ class PersistentDatabase {
   }
 
   // --- Admin Customer Master Management ---
+  private resolveCustomerStatus(c: CustomerAccount): CustomerAccountStatus {
+    if (c.accountStatus) return c.accountStatus;
+    if (c.archived) return 'Deleted / Archived';
+    return c.isActive === false ? 'Inactive' : 'Active';
+  }
+
+  private getCustomerLastActivity(c: CustomerAccount): string | undefined {
+    const candidates = [
+      c.lastActivityAt,
+      c.lastLoginAt,
+      c.updatedAt,
+      c.createdAt,
+    ].filter(Boolean) as string[];
+    for (const o of this.data.orders || []) {
+      if (String(o.customer?.email || '').toLowerCase() === String(c.email || '').toLowerCase()) {
+        candidates.push(o.createdAt, o.updatedAt || '');
+      }
+    }
+    const valid = candidates.filter(Boolean).sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+    return valid[0];
+  }
+
   public listAdminCustomers(): Array<
     Omit<CustomerAccount, 'passwordHash'> & {
       ordersCount: number;
       invoicesCount: number;
       quotationsCount: number;
       totalOrderValue: number;
+      effectiveStatus: CustomerAccountStatus;
+      lastActivityAt?: string;
     }
   > {
     return (this.data.customers || []).map((c) => {
@@ -15919,13 +16555,15 @@ class PersistentDatabase {
         invoicesCount: custInvoices.length,
         quotationsCount: custQuotes.length,
         totalOrderValue: custOrders.reduce((s, o) => s + Number(o.netPayable || 0), 0),
+        effectiveStatus: this.resolveCustomerStatus(c),
+        lastActivityAt: this.getCustomerLastActivity(c),
       };
     });
   }
 
   public async updateAdminCustomer(
     customerId: string,
-    payload: Partial<Pick<CustomerAccount, 'name' | 'email' | 'phone' | 'companyName' | 'gstin' | 'notes'>>,
+    payload: Partial<CustomerAccount> & { reason?: string },
     actorName = 'Super Admin',
     actorRole = 'super_admin'
   ): Promise<Omit<CustomerAccount, 'passwordHash'>> {
@@ -15933,39 +16571,190 @@ class PersistentDatabase {
     if (idx < 0) throw new Error('Customer account not found.');
     const prev = this.data.customers[idx];
     const now = new Date().toISOString();
+
+    // --- Validation & duplicate prevention (email / phone) ---
+    const nextEmail = payload.email !== undefined ? String(payload.email).trim().toLowerCase() : prev.email;
+    if (payload.email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (nextEmail && nextEmail !== prev.email) {
+      const dupEmail = (this.data.customers || []).find(
+        (c) => c.id !== customerId && String(c.email || '').toLowerCase() === nextEmail
+      );
+      if (dupEmail) throw new Error('Another customer already uses this email address.');
+    }
+
+    const nextPhone = payload.phone !== undefined ? String(payload.phone).trim() : prev.phone;
+    if (payload.phone !== undefined && nextPhone) {
+      const digits = nextPhone.replace(/[^0-9]/g, '');
+      if (digits.length > 0 && (digits.length < 7 || digits.length > 15)) {
+        throw new Error('Please enter a valid mobile number (7–15 digits).');
+      }
+      if (digits.length >= 7 && nextPhone !== prev.phone) {
+        const dupPhone = (this.data.customers || []).find(
+          (c) => c.id !== customerId && String(c.phone || '').replace(/[^0-9]/g, '') === digits
+        );
+        if (dupPhone) throw new Error('Another customer already uses this mobile number.');
+      }
+    }
+
+    const nextGstin = payload.gstin !== undefined ? String(payload.gstin).trim().toUpperCase() : prev.gstin;
+    if (payload.gstin !== undefined && nextGstin) {
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(nextGstin)) {
+        throw new Error('Enter a valid 15-character GSTIN (e.g. 10ABCDE1234F1Z5).');
+      }
+      if (nextGstin !== (prev.gstin || '').toUpperCase()) {
+        const dupGst = (this.data.customers || []).find(
+          (c) => c.id !== customerId && String(c.gstin || '').toUpperCase() === nextGstin
+        );
+        if (dupGst) throw new Error('Another customer already uses this GSTIN.');
+      }
+    }
+
+    const nextPan = payload.panNumber !== undefined ? String(payload.panNumber).trim().toUpperCase() : prev.panNumber;
+    if (payload.panNumber !== undefined && nextPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(nextPan)) {
+      throw new Error('Enter a valid PAN number (e.g. ABCDE1234F).');
+    }
+
+    const pickStr = (key: keyof CustomerAccount, prevVal: string | undefined): string | undefined =>
+      payload[key] !== undefined ? String(payload[key] ?? '').trim() : prevVal;
+
+    // Never allow password via this path — Super Admin must use the secure reset flow.
     const updated: CustomerAccount = {
       ...prev,
-      name: payload.name !== undefined ? String(payload.name).trim() || prev.name : prev.name,
-      email: payload.email !== undefined ? String(payload.email).trim().toLowerCase() || prev.email : prev.email,
-      phone: payload.phone !== undefined ? String(payload.phone).trim() || prev.phone : prev.phone,
-      companyName: payload.companyName !== undefined ? String(payload.companyName).trim() : prev.companyName,
-      gstin: payload.gstin !== undefined ? String(payload.gstin).trim().toUpperCase() : prev.gstin,
+      name: payload.name !== undefined ? (String(payload.name).trim() || prev.name) : prev.name,
+      email: nextEmail || prev.email,
+      phone: nextPhone || prev.phone,
+      altPhone: pickStr('altPhone', prev.altPhone),
+      dateOfBirth: pickStr('dateOfBirth', prev.dateOfBirth),
+      companyName: pickStr('companyName', prev.companyName),
+      businessType: pickStr('businessType', prev.businessType),
+      gstin: nextGstin,
+      panNumber: nextPan,
+      businessAddress: pickStr('businessAddress', prev.businessAddress),
+      billingAddress: pickStr('billingAddress', prev.billingAddress),
+      shippingAddress: pickStr('shippingAddress', prev.shippingAddress),
+      state: pickStr('state', prev.state),
+      district: pickStr('district', prev.district),
+      city: pickStr('city', prev.city),
+      pinCode: pickStr('pinCode', prev.pinCode),
+      customerCategory: (payload.customerCategory ?? prev.customerCategory) as CustomerAccount['customerCategory'],
+      designation: pickStr('designation', prev.designation),
+      department: pickStr('department', prev.department),
       notes: payload.notes !== undefined ? String(payload.notes).trim() : prev.notes,
       updatedAt: now,
       updatedBy: actorName,
     };
+    // Do not copy across passwordHash changes; preserve prev hash explicitly.
+    updated.passwordHash = prev.passwordHash;
     this.data.customers[idx] = updated;
+
     const diffs = computeFieldDiffs(prev as any, updated as any, {
       name: 'Full Name',
-      email: 'Email',
-      phone: 'Mobile',
-      companyName: 'Company Name',
-      gstin: 'GSTIN',
-      notes: 'Admin Notes',
+      email: 'Email Address',
+      phone: 'Mobile Number',
+      altPhone: 'Alternate Mobile Number',
+      dateOfBirth: 'Date of Birth',
+      companyName: 'Company / Firm Name',
+      businessType: 'Business Type',
+      gstin: 'GST Number',
+      panNumber: 'PAN Number',
+      businessAddress: 'Business Address',
+      billingAddress: 'Billing Address',
+      shippingAddress: 'Shipping Address',
+      state: 'State',
+      district: 'District',
+      city: 'City',
+      pinCode: 'PIN Code',
+      customerCategory: 'Customer Category',
+      designation: 'Designation',
+      department: 'Department',
+      notes: 'Administrative Notes',
+      profilePhotoUrl: 'Profile Photo',
     });
+    if (diffs.length === 0) {
+      const { passwordHash: _omitNoDiff, ...safeNoDiff } = updated;
+      void _omitNoDiff;
+      return safeNoDiff;
+    }
     this.recordEntityHistory({
       entityType: 'customer',
       entityId: updated.id,
       recordLabel: updated.name,
       action: 'updated',
+      actorId: undefined,
       actorName,
       actorRole,
+      reason: payload.reason ? String(payload.reason).trim() : undefined,
       summary: `Updated customer profile ${updated.name} (${updated.email})`,
       changes: diffs,
     });
-    await this.addAuditLog(actorName, actorRole, 'CUSTOMER_UPDATED', 'Customer', updated.id, `Updated customer ${updated.name}`);
+    await this.addAuditLog(actorName, actorRole, 'CUSTOMER_UPDATED', 'Customer', updated.id, `Updated customer ${updated.name}: ${diffs.map((d) => d.label).join(', ')}`);
     await this.persist();
     const { passwordHash: _omit, ...safeCustomer } = updated;
+    return safeCustomer;
+  }
+
+  /** Sets the account status (Active/Inactive/Suspended/Pending Verification) and enforces access. */
+  public async setAdminCustomerStatus(
+    customerId: string,
+    status: CustomerAccountStatus,
+    reason = '',
+    actorName = 'Super Admin',
+    actorRole = 'super_admin'
+  ): Promise<Omit<CustomerAccount, 'passwordHash'>> {
+    const cust = (this.data.customers || []).find((c) => c.id === customerId);
+    if (!cust) throw new Error('Customer account not found.');
+    const prevStatus = this.resolveCustomerStatus(cust);
+    const now = new Date().toISOString();
+
+    if (status === 'Deleted / Archived') {
+      cust.archived = true;
+      cust.archivedAt = now;
+      cust.archivedBy = actorName;
+      cust.archiveReason = reason.trim() || 'Archived by admin';
+      cust.isActive = false;
+    } else {
+      cust.archived = false;
+      cust.accountStatus = status;
+      cust.isActive = status === 'Active';
+    }
+    cust.statusReason = reason.trim() || undefined;
+    cust.statusUpdatedAt = now;
+    cust.statusUpdatedBy = actorName;
+    cust.updatedAt = now;
+    cust.updatedBy = actorName;
+
+    // Suspended / Inactive / Archived accounts must not keep active sessions.
+    if (status !== 'Active') {
+      for (const [token, sess] of Object.entries(this.data.sessions || {})) {
+        if (sess && sess.userId === cust.id) delete (this.data.sessions as any)[token];
+      }
+    }
+
+    this.recordEntityHistory({
+      entityType: 'customer',
+      entityId: cust.id,
+      recordLabel: cust.name,
+      action: status === 'Deleted / Archived' ? 'archived' : 'status_changed',
+      actorName,
+      actorRole,
+      reason: reason.trim() || undefined,
+      summary: `Account status changed from ${prevStatus} to ${status}`,
+      changes: [
+        { field: 'accountStatus', label: 'Account Status', before: prevStatus, after: status },
+      ],
+    });
+    await this.addAuditLog(
+      actorName,
+      actorRole,
+      'CUSTOMER_STATUS_UPDATED',
+      'Customer',
+      cust.id,
+      `Customer ${cust.name} status set to ${status}${reason ? ` (${reason})` : ''}`
+    );
+    await this.persist();
+    const { passwordHash: _omit, ...safeCustomer } = cust;
     return safeCustomer;
   }
 
@@ -15975,31 +16764,7 @@ class PersistentDatabase {
     actorName = 'Super Admin',
     actorRole = 'super_admin'
   ): Promise<Omit<CustomerAccount, 'passwordHash'>> {
-    const cust = (this.data.customers || []).find((c) => c.id === customerId);
-    if (!cust) throw new Error('Customer account not found.');
-    const now = new Date().toISOString();
-    cust.archived = true;
-    cust.archivedAt = now;
-    cust.archivedBy = actorName;
-    cust.archiveReason = reason.trim() || 'Archived by admin';
-    cust.updatedAt = now;
-    cust.updatedBy = actorName;
-
-    this.recordEntityHistory({
-      entityType: 'customer',
-      entityId: cust.id,
-      recordLabel: cust.name,
-      action: 'archived',
-      actorName,
-      actorRole,
-      reason: cust.archiveReason,
-      summary: `Archived customer account ${cust.name}`,
-      changes: [{ field: 'archived', label: 'Archived', before: 'No', after: 'Yes' }],
-    });
-    await this.addAuditLog(actorName, actorRole, 'CUSTOMER_ARCHIVED', 'Customer', cust.id, `Archived customer ${cust.name}`);
-    await this.persist();
-    const { passwordHash: _omit, ...safeCustomer } = cust;
-    return safeCustomer;
+    return this.setAdminCustomerStatus(customerId, 'Deleted / Archived', reason, actorName, actorRole);
   }
 
   public async restoreAdminCustomer(
@@ -16010,10 +16775,16 @@ class PersistentDatabase {
     const cust = (this.data.customers || []).find((c) => c.id === customerId);
     if (!cust) throw new Error('Customer account not found.');
     const now = new Date().toISOString();
+    const prevStatus = this.resolveCustomerStatus(cust);
     cust.archived = false;
+    cust.accountStatus = 'Active';
+    cust.isActive = true;
     cust.archivedAt = undefined;
     cust.archivedBy = undefined;
     cust.archiveReason = undefined;
+    cust.statusReason = undefined;
+    cust.statusUpdatedAt = now;
+    cust.statusUpdatedBy = actorName;
     cust.updatedAt = now;
     cust.updatedBy = actorName;
 
@@ -16025,7 +16796,10 @@ class PersistentDatabase {
       actorName,
       actorRole,
       summary: `Restored customer account ${cust.name}`,
-      changes: [{ field: 'archived', label: 'Archived', before: 'Yes', after: 'No' }],
+      changes: [
+        { field: 'archived', label: 'Archived', before: 'Yes', after: 'No' },
+        { field: 'accountStatus', label: 'Account Status', before: prevStatus, after: 'Active' },
+      ],
     });
     await this.addAuditLog(actorName, actorRole, 'CUSTOMER_RESTORED', 'Customer', cust.id, `Restored customer ${cust.name}`);
     await this.persist();

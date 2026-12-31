@@ -58,10 +58,12 @@ import { IceCreamPageManagerPanel } from './IceCreamPageManagerPanel';
 import { IndustrialMachineryAdmin } from './IndustrialMachineryAdmin';
 import { Showroom3DAdmin } from './Showroom3DAdmin';
 import { InquiryEmailSettingsPanel } from './InquiryEmailSettingsPanel';
+import { FooterManagementPanel } from './FooterManagementPanel';
 
 export type WebsiteSuiteSection =
   | WebsitePageKey
   | 'global'
+  | 'footer'
   | 'history';
 
 export type GlobalDesignSubTab = 'identity' | 'digital-header' | 'heading-animation' | 'dashboard-design';
@@ -2066,6 +2068,19 @@ export const WebsiteManagementSuite: React.FC<WebsiteManagementSuiteProps> = ({
             </div>
           )}
         </>
+      )}
+
+      {/* ================================================================= */}
+      {/* PART B-0: FOOTER MANAGEMENT (dedicated module)                    */}
+      {/* ================================================================= */}
+      {section === 'footer' && (
+        <FooterManagementPanel
+          settings={settings}
+          currentUser={currentUser}
+          onSettingsUpdated={onSettingsUpdated}
+          onWebsiteBundlePublished={onWebsiteBundlePublished}
+          onNotify={onNotify}
+        />
       )}
 
       {/* ================================================================= */}

@@ -37,7 +37,7 @@ export const TestimonialCard: React.FC<TestimonialCardProps> = ({ item }) => {
 
   return (
     <article
-      className="h-full bg-white rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md hover:border-[#0B2D5C]/25 transition-all duration-300 flex flex-col justify-between p-6 relative overflow-hidden"
+      className="h-full bg-white rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md hover:border-[#0B2D5C]/25 transition-all duration-300 flex flex-col justify-between p-5 relative overflow-hidden"
       data-testid={`testimonial-card-${item.id}`}
     >
       {/* Subtle top corporate accent bar */}
@@ -45,7 +45,7 @@ export const TestimonialCard: React.FC<TestimonialCardProps> = ({ item }) => {
 
       <div>
         {/* Rating row + Verified Client badge (ONLY when verified === true) */}
-        <div className="flex items-center justify-between gap-3 mb-4 pt-1">
+        <div className="flex items-center justify-between gap-3 mb-3 pt-1">
           <div className="flex items-center gap-1" aria-label={`Rated ${safeRating} out of 5 stars`}>
             {Array.from({ length: 5 }).map((_, idx) => (
               <Star
@@ -71,16 +71,16 @@ export const TestimonialCard: React.FC<TestimonialCardProps> = ({ item }) => {
         </div>
 
         {/* Review Quote */}
-        <div className="relative mb-5">
-          <Quote className="w-6 h-6 text-[#0B2D5C]/12 mb-2" aria-hidden="true" />
-          <p className="text-sm text-slate-700 leading-relaxed font-normal">
+        <div className="relative mb-3">
+          <Quote className="w-5 h-5 text-[#0B2D5C]/12 mb-1.5" aria-hidden="true" />
+          <p className="text-sm text-slate-700 leading-relaxed font-normal line-clamp-4">
             &ldquo;{item.reviewText}&rdquo;
           </p>
         </div>
       </div>
 
       {/* Footer: Client identity, Company Logo, Category & Location */}
-      <div className="pt-4 border-t border-slate-100 space-y-3">
+      <div className="pt-3 border-t border-slate-100 space-y-2">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {item.clientPhotoUrl && !photoError ? (
@@ -234,9 +234,30 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
   const totalStops = maxIndex + 1;
   const shiftPercent = (currentIndex * 100) / cardsPerView;
 
+  // Touch swipe support (mobile)
+  const touchStartX = React.useRef<number | null>(null);
+  const touchDeltaX = React.useRef<number>(0);
+  const onTouchStart = (e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+    touchDeltaX.current = 0;
+    setIsPaused(true);
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (touchStartX.current === null) return;
+    touchDeltaX.current = (e.touches[0]?.clientX ?? 0) - touchStartX.current;
+  };
+  const onTouchEnd = () => {
+    const dx = touchDeltaX.current;
+    touchStartX.current = null;
+    setIsPaused(false);
+    if (Math.abs(dx) < 40) return;
+    if (dx < 0) handleNext();
+    else handlePrev();
+  };
+
   return (
     <section
-      className="py-16 bg-slate-50/80 border-t border-slate-200/80"
+      className="py-8 sm:py-10 bg-slate-50/80 border-t border-slate-200/80"
       aria-labelledby="verified-clients-heading"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
@@ -245,14 +266,14 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
     >
       <div className="max-w-7xl mx-auto px-4">
         {/* Section Header */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 mb-5 sm:mb-6">
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#07834B] mb-1.5">
+            <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] text-[#07834B] mb-1">
               {effectiveSettings.sectionSubtitle || 'Client Testimonials'}
             </p>
             <h2
               id="verified-clients-heading"
-              className="text-2xl sm:text-3xl font-extrabold text-[#0B2D5C] tracking-tight"
+              className="text-xl sm:text-2xl font-extrabold text-[#0B2D5C] tracking-tight"
             >
               {effectiveSettings.sectionHeading || 'Verified Hospitality & Industrial Clients'}
             </h2>
@@ -260,35 +281,41 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
 
           {maxIndex > 0 && (
             <div className="flex items-center gap-2 self-start md:self-auto">
-              <span className="text-xs font-mono font-semibold text-slate-500 mr-1 tabular-nums">
+              <span className="text-[11px] font-mono font-semibold text-slate-500 mr-1 tabular-nums">
                 {currentIndex + 1} / {totalStops}
               </span>
               <button
                 type="button"
                 onClick={handlePrev}
                 aria-label="Previous client testimonials"
-                className="w-10 h-10 rounded-xl bg-white border border-slate-200 hover:border-[#0B2D5C] hover:bg-[#0B2D5C] text-[#0B2D5C] hover:text-white flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
+                className="w-9 h-9 rounded-lg bg-white border border-slate-200 hover:border-[#0B2D5C] hover:bg-[#0B2D5C] text-[#0B2D5C] hover:text-white flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={handleNext}
                 aria-label="Next client testimonials"
-                className="w-10 h-10 rounded-xl bg-[#0B2D5C] hover:bg-[#07834B] text-white flex items-center justify-center transition-colors shadow-xs cursor-pointer"
+                className="w-9 h-9 rounded-lg bg-[#0B2D5C] hover:bg-[#07834B] text-white flex items-center justify-center transition-colors shadow-xs cursor-pointer"
               >
-                <ChevronRight className="w-5 h-5" />
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           )}
         </div>
 
         {/* Sliding Carousel Track */}
-        <div className="overflow-hidden -mx-2.5 px-0.5 py-1">
+        <div
+          className="overflow-hidden -mx-2.5 px-0.5 py-1 kk-swipe-track"
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+        >
           <div
             className="flex transition-transform duration-500 ease-out"
             style={{
               transform: `translateX(-${shiftPercent}%)`,
+              transitionDuration: prefersReducedMotion ? '0ms' : undefined,
             }}
           >
             {visibleItems.map((item) => (
@@ -305,7 +332,7 @@ export const VerifiedClientsTestimonialsCarousel: React.FC<
 
         {/* Minimal pagination indicators */}
         {totalStops > 1 && (
-          <div className="flex items-center justify-center gap-2 mt-7" role="tablist" aria-label="Testimonial slides">
+          <div className="flex items-center justify-center gap-2 mt-5" role="tablist" aria-label="Testimonial slides">
             {Array.from({ length: totalStops }).map((_, idx) => {
               const active = idx === currentIndex;
               return (

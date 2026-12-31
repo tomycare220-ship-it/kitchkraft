@@ -20,7 +20,7 @@ interface AuthModalProps {
   onClose: () => void;
   onAuthenticated: (user: UserSession) => void;
   contextNotice?: {
-    type: 'cart' | 'wishlist' | 'compare' | 'portal';
+    type: 'cart' | 'wishlist' | 'compare' | 'portal' | 'review';
     productName?: string;
     message?: string;
   } | null;
@@ -252,6 +252,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     ? 'Sign in to save to your Wishlist'
                     : contextNotice.type === 'compare'
                     ? 'Sign in to compare machinery side-by-side'
+                    : contextNotice.type === 'review'
+                    ? 'Sign in to write a product review'
                     : 'Customer Login Required'}
                 </p>
                 <p className="text-[11px] text-slate-600 mt-0.5">

@@ -18,7 +18,8 @@ import {
   Play,
   Loader2,
 } from 'lucide-react';
-import { Product, WebsiteSettings } from '../../types';
+import { Product, UserSession, WebsiteSettings } from '../../types';
+import { ProductReviewsSection } from './ProductReviewsSection';
 import { getRelatedIndustrialMachines } from '../../utils/industrialMachineryMigration';
 import { resolveMediaFitObjectClass } from '../../utils/mediaLibrary';
 import { getBrochureProductImage, getProductImageSources } from '../../utils/brochureProductImages';
@@ -38,6 +39,9 @@ interface ProductDetailModalProps {
   onToggleWishlist?: (product: Product) => void;
   onToggleCompare?: (product: Product) => void;
   settings?: Partial<WebsiteSettings>;
+  currentUser?: UserSession | null;
+  autoOpenReviewForProductId?: string | null;
+  onRequestReviewLogin?: (product: Product) => void;
 }
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
@@ -54,6 +58,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onToggleWishlist,
   onToggleCompare,
   settings,
+  currentUser,
+  autoOpenReviewForProductId,
+  onRequestReviewLogin,
 }) => {
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   const [quantity, setQuantity] = useState(1);
@@ -571,6 +578,15 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Customer Product Reviews Section */}
+        <ProductReviewsSection
+          productId={product.id}
+          productName={product.name}
+          currentUser={currentUser}
+          autoOpenForm={Boolean(autoOpenReviewForProductId && autoOpenReviewForProductId === product.id)}
+          onRequestLogin={() => onRequestReviewLogin?.(product)}
+        />
 
         {/* Related Machinery Products Section */}
         {relatedProducts.length > 0 && (

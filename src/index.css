@@ -3118,3 +3118,80 @@ body {
 
 
 
+/* --------------------------------------------------------------------------
+   10. FOOTER MANAGEMENT — BOTTOM STRIP SINGLE-LINE SCROLL & SELECTION
+   Keeps every bottom-footer item in one horizontal line on every screen size.
+   Mobile overflow scrolls smoothly instead of wrapping or hiding content.
+   -------------------------------------------------------------------------- */
+.kk-footer-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+  overscroll-behavior-x: contain;
+}
+
+.kk-footer-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+
+.kk-footer-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kk-footer-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+.kk-footer-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+.kk-footer-scroll a,
+.kk-footer-scroll button {
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-footer-scroll {
+    scroll-behavior: auto;
+  }
+}/* --------------------------------------------------------------------------
+   11. TRUSTED BY LEADING BRANDS — 1:1 SQUARE 3D LOGO BOXES
+   -------------------------------------------------------------------------- */
+.kk-brand-3d-box {
+  background: linear-gradient(160deg, #ffffff 0%, #f1f5f9 55%, #e2e8f0 100%);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  box-shadow:
+    0 10px 24px -12px rgba(15, 23, 42, 0.22),
+    0 4px 10px -6px rgba(11, 45, 92, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -2px 6px rgba(148, 163, 184, 0.18);
+  transform: perspective(800px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1);
+  transform-style: preserve-3d;
+  transition:
+    transform 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.25s ease;
+  will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kk-brand-3d-box:hover {
+    transform: perspective(800px) translate3d(0, -6px, 0) rotateX(2deg) rotateY(-2deg) scale(1.05);
+    border-color: rgba(7, 131, 75, 0.45);
+    box-shadow:
+      0 22px 40px -16px rgba(15, 23, 42, 0.28),
+      0 12px 24px -12px rgba(7, 131, 75, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-brand-3d-box {
+    transition: none;
+  }
+}

@@ -28,7 +28,9 @@ import {
   QrCode,
   Clock,
   RotateCcw,
+  MessageSquare,
 } from 'lucide-react';
+import { MyReviewsSection } from '../components/shop/MyReviewsSection';
 import {
   Order,
   Quotation,
@@ -82,6 +84,7 @@ export type CustomerSection =
   | 'quotations'
   | 'invoices'
   | 'addresses'
+  | 'reviews'
   | 'account';
 
 interface CustomerPortalViewProps {
@@ -462,6 +465,7 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
     { id: 'quotations', label: 'My Quotations', icon: FileText, badge: quotations.length },
     { id: 'invoices', label: 'My Invoices', icon: Receipt, badge: invoices.length },
     { id: 'addresses', label: 'My Addresses', icon: MapPin, badge: addresses.length },
+    { id: 'reviews', label: 'My Reviews', icon: MessageSquare },
     { id: 'account', label: 'My Account Details', icon: User },
     { id: 'designs', label: 'My Saved Designs', icon: Compass, badge: savedDesigns.length },
   ];
@@ -1900,6 +1904,8 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
             )}
 
             {/* 9. MY ACCOUNT DETAILS */}
+            {activeSection === 'reviews' && <MyReviewsSection />}
+
             {activeSection === 'account' && (
               <div className="space-y-6">
                 <MyProfilePanel

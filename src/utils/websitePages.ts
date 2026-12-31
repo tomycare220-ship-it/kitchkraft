@@ -1,6 +1,11 @@
 import {
   AboutUsData,
   EmployeePermission,
+  FooterBottomBarItem,
+  FooterLinkItem,
+  FooterSectionConfig,
+  FooterSectionKey,
+  FooterSettings,
   WebsiteCmsSectionContent,
   WebsiteGlobalSettings,
   WebsitePageContent,
@@ -249,8 +254,266 @@ export function buildDefaultWebsiteGlobalSettings(
     commonBannerText: 'Factory-Direct Commercial Kitchen & Dairy Machinery Quotations — Request Your Turnkey Layout Today.',
     commonBannerCtaText: 'Request Quotation',
     commonBannerCtaLink: 'contact',
+    footerSettings: buildDefaultFooterSettings(settings, legacyCms),
     updatedAt: now,
     updatedBy: 'System',
+  };
+}
+
+export function buildDefaultFooterSettings(
+  settings?: Partial<WebsiteSettings>,
+  legacyCms?: Partial<WebsiteCmsSectionContent>
+): FooterSettings {
+  const now = new Date().toISOString();
+  const social: {
+    instagram?: string;
+    facebook?: string;
+    youtube?: string;
+  } = legacyCms?.socialLinks || {};
+  const companyName = settings?.companyName || OFFICIAL_COMPANY_PROFILE.companyName;
+  return {
+    copyrightText: '{company}. All Rights Reserved.',
+    copyrightYear: 'auto',
+    companyName,
+    aboutText:
+      legacyCms?.footerAboutText ||
+      `${companyName} is a premier manufacturer and turnkey solutions provider of heavy-duty commercial kitchen equipment, ice cream plant machinery, industrial food processing systems, and custom stainless steel fabrication across India.`,
+    bottomBarItems: [
+      { id: 'bb-copyright', kind: 'text', label: '© {year} {company}. All Rights Reserved.', visible: true, order: 0 },
+      { id: 'bb-staff-login', kind: 'action', label: 'Staff Site Login', actionKey: 'staffLogin', icon: 'shield', visible: true, order: 1 },
+      { id: 'bb-admin-login', kind: 'action', label: 'Admin Login', actionKey: 'adminLogin', icon: 'lock', visible: true, order: 2 },
+      { id: 'bb-policy-privacy', kind: 'link', label: 'Privacy Policy', href: 'privacy-policy', visible: true, order: 3 },
+      { id: 'bb-policy-terms', kind: 'link', label: 'Terms & Conditions', href: 'terms-conditions', visible: true, order: 4 },
+      { id: 'bb-policy-refund', kind: 'link', label: 'Refund & Cancellation Policy', href: 'refund-cancellation-policy', visible: true, order: 5 },
+      { id: 'bb-policy-shipping', kind: 'link', label: 'Shipping & Delivery Policy', href: 'shipping-delivery-policy', visible: true, order: 6 },
+      { id: 'bb-replay-welcome', kind: 'action', label: 'Replay Welcome', actionKey: 'replayWelcome', icon: 'sparkles', visible: true, order: 7 },
+      { id: 'bb-announcement', kind: 'action', label: 'Announcement', actionKey: 'announcement', icon: 'sparkles', visible: true, order: 8 },
+    ],
+    quickLinks: [
+      { id: 'ql-home', label: 'Home', href: 'home', visible: true, order: 0 },
+      { id: 'ql-about', label: 'About Us', href: 'about', visible: true, order: 1 },
+      { id: 'ql-products', label: 'Products', href: 'catalog?category=all', visible: true, order: 2 },
+      { id: 'ql-projects', label: 'Projects', href: 'projects', visible: true, order: 3 },
+      { id: 'ql-contact', label: 'Contact Us', href: 'contact', visible: true, order: 4 },
+      { id: 'ql-service-areas', label: 'Service Areas', href: 'service-areas', visible: true, order: 5 },
+      { id: 'ql-showroom', label: 'Showroom', href: '3d-showcase', visible: true, order: 6 },
+    ],
+    productLinks: [
+      { id: 'pl-kitchen', label: 'Commercial Kitchen Equipment', href: 'catalog?category=all', visible: true, order: 0 },
+      { id: 'pl-bakery', label: 'Bakery Equipment', href: 'catalog?category=all', visible: true, order: 1 },
+      { id: 'pl-refrigeration', label: 'Refrigeration Equipment', href: 'catalog?category=all', visible: true, order: 2 },
+      { id: 'pl-icecream', label: 'Ice Cream Equipment', href: 'ice-cream-machine', visible: true, order: 3 },
+      { id: 'pl-fabrication', label: 'Custom Fabrication', href: 'industrial-machinery', visible: true, order: 4 },
+      { id: 'pl-industrial', label: 'Industrial Kitchen Equipment', href: 'industrial-machinery', visible: true, order: 5 },
+    ],
+    contact: {
+      enabled: true,
+      showAddress: true,
+      showPhone: true,
+      showEmail: true,
+      showWebsite: true,
+      showHours: true,
+      showGstin: true,
+      showPan: true,
+      address: settings?.manufacturingUnitAddress || OFFICIAL_COMPANY_PROFILE.manufacturingUnitAddress,
+      phone: settings?.phone || OFFICIAL_COMPANY_PROFILE.phone,
+      altPhone: settings?.altPhone || OFFICIAL_COMPANY_PROFILE.altPhone,
+      email: settings?.email || OFFICIAL_COMPANY_PROFILE.email,
+      website: 'www.kitchkraft.in',
+      businessHours: 'Mon – Sat, 10:00 AM – 6:00 PM (IST)',
+      gstin: settings?.gstin || '',
+      panNumber: settings?.panNumber || '',
+    },
+    policies: [
+      { id: 'pol-privacy', label: 'Privacy Policy', view: 'privacy-policy', visible: true, order: 0, content: '' },
+      { id: 'pol-terms', label: 'Terms & Conditions', view: 'terms-conditions', visible: true, order: 1, content: '' },
+      { id: 'pol-refund', label: 'Refund & Cancellation Policy', view: 'refund-cancellation-policy', visible: true, order: 2, content: '' },
+      { id: 'pol-shipping', label: 'Shipping & Delivery Policy', view: 'shipping-delivery-policy', visible: true, order: 3, content: '' },
+    ],
+    socialLinks: [
+      { id: 'soc-instagram', label: 'Instagram', url: social.instagram || OFFICIAL_SOCIAL_LINKS.instagram, icon: 'instagram', visible: true, order: 0 },
+      { id: 'soc-facebook', label: 'Facebook', url: social.facebook || OFFICIAL_SOCIAL_LINKS.facebook, icon: 'facebook', visible: true, order: 1 },
+      { id: 'soc-youtube', label: 'YouTube', url: social.youtube || OFFICIAL_SOCIAL_LINKS.youtube, icon: 'youtube', visible: true, order: 2 },
+    ],
+    bankingEnabled: true,
+    serviceAreasEnabled: true,
+    serviceAreasTitle: 'City-wise service areas',
+    serviceAreasDescription:
+      'View city coverage and commercial kitchen equipment details for Bihar, Jharkhand and Nepal.',
+    sections: [
+      { key: 'brand', enabled: true, order: 0 },
+      { key: 'quickLinks', enabled: true, order: 1 },
+      { key: 'products', enabled: true, order: 2 },
+      { key: 'contact', enabled: true, order: 3 },
+      { key: 'banking', enabled: true, order: 4 },
+      { key: 'serviceAreas', enabled: true, order: 5 },
+      { key: 'bottom', enabled: true, order: 6 },
+    ],
+    backgroundColor: '#0a1424',
+    textColor: '#94a3b8',
+    accentColor: '#3b82f6',
+    borderColor: '#1e293b',
+    fontSizePx: 12,
+    fontWeight: 400,
+    sectionSpacingPx: 24,
+    alignment: 'left',
+    bottomFontSizePx: 11,
+    bottomTextColor: '#94a3b8',
+    bottomBackgroundColor: '#060d18',
+    bottomSeparator: '|',
+    updatedAt: now,
+    updatedBy: 'System',
+  };
+}
+
+const FOOTER_SECTION_KEYS: FooterSectionKey[] = [
+  'brand',
+  'quickLinks',
+  'products',
+  'contact',
+  'banking',
+  'serviceAreas',
+  'policies',
+  'bottom',
+];
+
+function sanitizeFooterNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeFooterColor(value: unknown, fallback: string): string {
+  const v = String(value || '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : fallback;
+}
+
+/**
+ * Sanitizes a FooterSettings payload from the admin panel before persisting.
+ * Preserves existing items when fields are omitted and blocks unsafe URL schemes.
+ */
+export function sanitizeFooterSettings(
+  input: Partial<FooterSettings> | null | undefined,
+  prev: FooterSettings
+): FooterSettings {
+  const src = input || {};
+  const sanitizeLinks = (links: FooterLinkItem[] | undefined, fallback: FooterLinkItem[]): FooterLinkItem[] => {
+    if (!Array.isArray(links)) return fallback;
+    return links
+      .map((l, idx) => ({
+        id: String(l?.id || `fl-${Date.now()}-${idx}`),
+        label: String(l?.label || '').trim(),
+        href: sanitizeCmsUrl(l?.href),
+        visible: l?.visible !== false,
+        order: Number.isFinite(Number(l?.order)) ? Number(l.order) : idx,
+        icon: l?.icon ? String(l.icon) : undefined,
+        openInNewTab: Boolean(l?.openInNewTab),
+      }))
+      .filter((l) => l.label.length > 0)
+      .sort((a, b) => a.order - b.order)
+      .map((l, idx) => ({ ...l, order: idx }));
+  };
+
+  const sanitizeBottomItems = (items: FooterBottomBarItem[] | undefined): FooterBottomBarItem[] => {
+    if (!Array.isArray(items)) return prev.bottomBarItems;
+    return items
+      .map((it, idx): FooterBottomBarItem => ({
+        id: String(it?.id || `bb-${Date.now()}-${idx}`),
+        kind: (it?.kind === 'link' ? 'link' : it?.kind === 'action' ? 'action' : 'text') as FooterBottomBarItem['kind'],
+        label: String(it?.label || '').trim(),
+        href: sanitizeCmsUrl(it?.href),
+        actionKey: it?.actionKey ? String(it.actionKey) : undefined,
+        visible: it?.visible !== false,
+        order: Number.isFinite(Number(it?.order)) ? Number(it.order) : idx,
+        icon: it?.icon ? String(it.icon) : undefined,
+      }))
+      .filter((it) => it.label.length > 0)
+      .sort((a, b) => a.order - b.order)
+      .map((it, idx) => ({ ...it, order: idx }));
+  };
+
+  const sanitizeSections = (sections: FooterSectionConfig[] | undefined): FooterSectionConfig[] => {
+    const source = Array.isArray(sections) ? sections : prev.sections;
+    const byKey = new Map(source.map((s) => [s.key, s]));
+    return FOOTER_SECTION_KEYS.map((key, idx) => {
+      const found = byKey.get(key);
+      return {
+        key,
+        enabled: found ? found.enabled !== false : true,
+        order: found && Number.isFinite(Number(found.order)) ? Number(found.order) : idx,
+      };
+    })
+      .sort((a, b) => a.order - b.order)
+      .map((s, idx) => ({ ...s, order: idx }));
+  };
+
+  return {
+    copyrightText:
+      src.copyrightText !== undefined ? String(src.copyrightText) : prev.copyrightText,
+    copyrightYear: src.copyrightYear !== undefined ? (String(src.copyrightYear) === 'auto' ? 'auto' : String(src.copyrightYear)) : prev.copyrightYear,
+    companyName:
+      src.companyName !== undefined ? String(src.companyName).trim() || prev.companyName : prev.companyName,
+    aboutText: src.aboutText !== undefined ? String(src.aboutText) : prev.aboutText,
+    bottomBarItems: sanitizeBottomItems(src.bottomBarItems),
+    quickLinks: sanitizeLinks(src.quickLinks, prev.quickLinks),
+    productLinks: sanitizeLinks(src.productLinks, prev.productLinks),
+    contact: {
+      ...prev.contact,
+      ...(src.contact || {}),
+      enabled: (src.contact?.enabled ?? prev.contact.enabled) !== false,
+    },
+    policies: Array.isArray(src.policies)
+      ? src.policies
+          .map((p, idx) => ({
+            id: String(p?.id || `pol-${Date.now()}-${idx}`),
+            label: String(p?.label || '').trim(),
+            view: String(p?.view || '').trim() || sanitizeCmsUrl(p?.view),
+            visible: p?.visible !== false,
+            order: Number.isFinite(Number(p?.order)) ? Number(p.order) : idx,
+            content: p?.content ? String(p.content) : '',
+          }))
+          .filter((p) => p.label.length > 0 && p.view.length > 0)
+          .sort((a, b) => a.order - b.order)
+          .map((p, idx) => ({ ...p, order: idx }))
+      : prev.policies,
+    socialLinks: Array.isArray(src.socialLinks)
+      ? src.socialLinks
+          .map((s, idx) => ({
+            id: String(s?.id || `soc-${Date.now()}-${idx}`),
+            label: String(s?.label || '').trim(),
+            url: sanitizeCmsUrl(s?.url),
+            icon: String(s?.icon || 'link'),
+            visible: s?.visible !== false,
+            order: Number.isFinite(Number(s?.order)) ? Number(s.order) : idx,
+          }))
+          .filter((s) => s.label.length > 0)
+          .sort((a, b) => a.order - b.order)
+          .map((s, idx) => ({ ...s, order: idx }))
+      : prev.socialLinks,
+    bankingEnabled: (src.bankingEnabled ?? prev.bankingEnabled) !== false,
+    serviceAreasEnabled: (src.serviceAreasEnabled ?? prev.serviceAreasEnabled) !== false,
+    serviceAreasTitle: src.serviceAreasTitle !== undefined ? String(src.serviceAreasTitle) : prev.serviceAreasTitle,
+    serviceAreasDescription:
+      src.serviceAreasDescription !== undefined
+        ? String(src.serviceAreasDescription)
+        : prev.serviceAreasDescription,
+    sections: sanitizeSections(src.sections),
+    backgroundColor: src.backgroundColor !== undefined ? sanitizeFooterColor(src.backgroundColor, prev.backgroundColor) : prev.backgroundColor,
+    textColor: src.textColor !== undefined ? sanitizeFooterColor(src.textColor, prev.textColor) : prev.textColor,
+    accentColor: src.accentColor !== undefined ? sanitizeFooterColor(src.accentColor, prev.accentColor) : prev.accentColor,
+    borderColor: src.borderColor !== undefined ? sanitizeFooterColor(src.borderColor, prev.borderColor) : prev.borderColor,
+    fontSizePx: src.fontSizePx !== undefined ? sanitizeFooterNumber(src.fontSizePx, prev.fontSizePx, 9, 18) : prev.fontSizePx,
+    fontWeight: src.fontWeight !== undefined ? sanitizeFooterNumber(src.fontWeight, prev.fontWeight, 300, 800) : prev.fontWeight,
+    sectionSpacingPx: src.sectionSpacingPx !== undefined ? sanitizeFooterNumber(src.sectionSpacingPx, prev.sectionSpacingPx, 8, 64) : prev.sectionSpacingPx,
+    alignment: src.alignment === 'center' || src.alignment === 'between' ? src.alignment : src.alignment === 'left' ? 'left' : prev.alignment,
+    bottomFontSizePx: src.bottomFontSizePx !== undefined ? sanitizeFooterNumber(src.bottomFontSizePx, prev.bottomFontSizePx, 8, 16) : prev.bottomFontSizePx,
+    bottomTextColor: src.bottomTextColor !== undefined ? sanitizeFooterColor(src.bottomTextColor, prev.bottomTextColor) : prev.bottomTextColor,
+    bottomBackgroundColor: src.bottomBackgroundColor !== undefined ? sanitizeFooterColor(src.bottomBackgroundColor, prev.bottomBackgroundColor) : prev.bottomBackgroundColor,
+    bottomSeparator: src.bottomSeparator !== undefined ? String(src.bottomSeparator).slice(0, 3) : prev.bottomSeparator,
+    updatedAt: new Date().toISOString(),
+    updatedBy: src.updatedBy || prev.updatedBy,
+    publishedAt: prev.publishedAt,
+    publishedBy: prev.publishedBy,
   };
 }
 

@@ -58,6 +58,7 @@ import {
   Image as ImageIcon,
   Layers,
   MessageCircle,
+  MessageSquare,
   CalendarRange,
   Wallet,
   CalendarDays,
@@ -137,6 +138,8 @@ import {
 import { AdminModuleBreadcrumb } from '../components/admin/DashboardFunctionBoxes';
 import { WhatsAppSettingsAdmin } from '../components/admin/WhatsAppSettingsAdmin';
 import { ClientTestimonialsAdmin } from '../components/admin/ClientTestimonialsAdmin';
+import { TrustedBrandsAdmin } from '../components/admin/TrustedBrandsAdmin';
+import { ProductReviewsAdmin } from '../components/admin/ProductReviewsAdmin';
 import {
   AdministrationSuite,
   AdministrationSectionKey,
@@ -246,6 +249,7 @@ type AdminModule =
   | 'web-showroom'
   | 'web-contact'
   | 'web-global'
+  | 'web-footer'
   | 'web-media-library'
   | 'web-cinematic-videos'
   | 'web-chef-welcome'
@@ -253,6 +257,8 @@ type AdminModule =
   | 'web-history'
   | 'whatsapp-chat'
   | 'testimonials'
+  | 'trusted-brands'
+  | 'product-reviews'
   | 'adm-staff-register'
   | 'adm-daily-attendance'
   | 'adm-monthly-attendance'
@@ -1019,11 +1025,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       { id: 'web-showroom', label: '3D Showroom Page', icon: Box, group: 'Website Management' },
       { id: 'web-contact', label: 'Contact Us Page', icon: Phone, group: 'Website Management' },
       { id: 'web-global', label: 'Global Design & Settings', icon: Palette, group: 'Website Management' },
+      { id: 'web-footer', label: 'Footer Management', icon: Globe, group: 'Website Management' },
       { id: 'web-media-library', label: 'Media Library', icon: ImageIcon, group: 'Website Management' },
       { id: 'web-cinematic-videos', label: 'Cinematic Background Videos', icon: Film, group: 'Website Management' },
       { id: 'web-chef-welcome', label: 'Cinematic Welcome Experience Manager', icon: Sparkles, group: 'Website Management' },
       { id: 'web-welcome-popup', label: 'Welcome Popup & Announcements', icon: Sparkles, group: 'Website Management' },
       { id: 'testimonials', label: 'Client Testimonials', icon: Award, group: 'Website Management' },
+      { id: 'trusted-brands', label: 'Trusted Brands Manager', icon: ImageIcon, group: 'Website Management' },
+      { id: 'product-reviews', label: 'Customer Product Reviews', icon: MessageSquare, group: 'Website Management' },
       { id: 'whatsapp-chat', label: 'WhatsApp Chat Settings', icon: MessageCircle, group: 'Website Management' },
       { id: 'web-history', label: 'Website Change History', icon: History, group: 'Website Management' },
 
@@ -3990,6 +3999,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             activeModule === 'web-showroom' ||
             activeModule === 'web-contact' ||
             activeModule === 'web-global' ||
+            activeModule === 'web-footer' ||
             activeModule === 'web-history') &&
             canAccess(activeModule) && (
               <WebsiteManagementSuite
@@ -4010,6 +4020,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     ? 'contact'
                     : activeModule === 'web-global'
                     ? 'global'
+                    : activeModule === 'web-footer'
+                    ? 'footer'
                     : 'history') as WebsiteSuiteSection
                 }
                 initialGlobalSubTab={activeModule === 'web-global' ? websiteGlobalSubTab : undefined}
@@ -4111,6 +4123,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
              ============================================================== */}
           {activeModule === 'testimonials' && canAccess('testimonials') && (
             <ClientTestimonialsAdmin onTestimonialsChanged={onTestimonialsUpdated} />
+          )}
+
+          {/* Trusted Brands Manager (Website Management) */}
+          {activeModule === 'trusted-brands' && canAccess('trusted-brands') && <TrustedBrandsAdmin />}
+
+          {/* Customer Product Reviews (Website Management) */}
+          {activeModule === 'product-reviews' && canAccess('product-reviews') && (
+            <ProductReviewsAdmin onNotify={(msg, type) => showBanner(msg, type || 'success')} />
           )}
 
           {/* ==============================================================
@@ -4543,6 +4563,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               canOpenWishlistAnalytics={canAccess('wishlist-compare')}
               onOpenWishlistAnalytics={() => navigateModule('wishlist-compare')}
               onNotify={(msg, type) => showBanner(msg, type || 'success')}
+              canEdit={hasEmployeePermission(currentUser, 'customers.manage')}
+              isSuperAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
             />
           )}
 

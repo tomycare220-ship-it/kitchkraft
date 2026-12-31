@@ -31,6 +31,8 @@ import {
   KitchenPlannerDesign,
   ClientTestimonial,
   TestimonialsDisplaySettings,
+  TrustedBrand,
+  TrustedBrandsDisplaySettings,
   WelcomePopupPublicBundle,
   UnifiedUserProfile,
   ChefWelcomeConfig,
@@ -127,7 +129,7 @@ interface ToastState {
 }
 
 interface PendingAuthAction {
-  type: 'cart' | 'buy_now' | 'wishlist' | 'compare' | 'portal';
+  type: 'cart' | 'buy_now' | 'wishlist' | 'compare' | 'portal' | 'review';
   product?: Product;
   quantity?: number;
   targetSection?: CustomerSection;
@@ -230,9 +232,12 @@ export default function App() {
   const [publishedWebsiteBundle, setPublishedWebsiteBundle] = useState<PublishedWebsiteBundle | null>(null);
   const [publicTestimonials, setPublicTestimonials] = useState<ClientTestimonial[]>([]);
   const [testimonialsSettings, setTestimonialsSettings] = useState<TestimonialsDisplaySettings | null>(null);
+  const [trustedBrands, setTrustedBrands] = useState<TrustedBrand[]>([]);
+  const [trustedBrandsSettings, setTrustedBrandsSettings] = useState<TrustedBrandsDisplaySettings | null>(null);
   const [welcomePopupBundle, setWelcomePopupBundle] = useState<WelcomePopupPublicBundle | null>(null);
   const [chefWelcomeConfig, setChefWelcomeConfig] = useState<ChefWelcomeConfig | null>(null);
   const [isChefWelcomeOpen, setIsChefWelcomeOpen] = useState<boolean>(false);
+  const [reviewFormRequestedProductId, setReviewFormRequestedProductId] = useState<string | null>(null);
   // Tracks whether the server catalog has been loaded yet so the Home hero can show
   // a skeleton for product-dependent sections instead of blocking first paint.
   const [catalogLoaded, setCatalogLoaded] = useState<boolean>(false);
@@ -419,14 +424,19 @@ export default function App() {
           api.getPublicTestimonials().catch(() => null),
           api.getPublicWelcomePopup().catch(() => null),
           api.getPublishedChefWelcomeConfig().catch(() => null),
+          api.getPublicTrustedBrands().catch(() => null),
         ]).then(
-          ([cmpSettings, pubCms, pubBundle, pubTestimonials, pubPopup, pubChefWelcome]) => {
+          ([cmpSettings, pubCms, pubBundle, pubTestimonials, pubPopup, pubChefWelcome, pubBrands]) => {
             if (cmpSettings?.maxCompareItems) setMaxCompareLimit(cmpSettings.maxCompareItems);
             if (pubCms) setWebsiteCms(pubCms);
             if (pubBundle) setPublishedWebsiteBundle(pubBundle);
             if (pubTestimonials) {
               setPublicTestimonials(pubTestimonials.testimonials || []);
               setTestimonialsSettings(pubTestimonials.settings || null);
+            }
+            if (pubBrands) {
+              setTrustedBrands(pubBrands.brands || []);
+              setTrustedBrandsSettings(pubBrands.settings || null);
             }
             if (pubPopup) setWelcomePopupBundle(pubPopup);
 
@@ -1073,6 +1083,12 @@ export default function App() {
     } else if (queued?.type === 'portal' && queued.targetSection) {
       handleNavigate('customer-portal', { section: queued.targetSection });
       showToast(`Welcome back, ${user.name}!`, 'success');
+    } else if (queued?.type === 'review' && queued.product) {
+      // Return the customer to the product page and open the review form
+      setSelectedProduct(queued.product);
+      setIsProductModalOpen(true);
+      setReviewFormRequestedProductId(queued.product.id);
+      showToast(`Welcome back, ${user.name}! You can now write your review.`, 'success');
     } else {
       showToast(`Welcome back, ${user.name}! Your Cart, Wishlist and Compare lists are synced.`, 'success');
     }
@@ -1497,6 +1513,8 @@ export default function App() {
             pageContent={publishedWebsiteBundle?.pages?.home || null}
             testimonials={publicTestimonials}
             testimonialsSettings={testimonialsSettings}
+            trustedBrands={trustedBrands}
+            trustedBrandsSettings={trustedBrandsSettings}
             onNavigate={handleNavigate}
             onAddToCart={handleAddToCart}
             onViewProductDetails={handleOpenProductDetails}
@@ -1761,7 +1779,10 @@ export default function App() {
         product={selectedProduct}
         allProducts={products}
         isOpen={isProductModalOpen}
-        onClose={() => setIsProductModalOpen(false)}
+        onClose={() => {
+          setIsProductModalOpen(false);
+          setReviewFormRequestedProductId(null);
+        }}
         onSelectProduct={(rel) => setSelectedProduct(rel)}
         onAddToCart={(p, qty) => handleAddToCart(p, qty)}
         onBuyNow={(p, qty) => handleBuyNow(p, qty)}
@@ -1771,6 +1792,12 @@ export default function App() {
         onToggleWishlist={handleToggleWishlist}
         onToggleCompare={handleToggleCompare}
         settings={settings}
+        currentUser={currentUser}
+        autoOpenReviewForProductId={reviewFormRequestedProductId}
+        onRequestReviewLogin={(p) => {
+          setPendingAuthAction({ type: 'review', product: p });
+          setIsAuthModalOpen(true);
+        }}
       />
 
       {/* Global Product Enquiry / Commercial Quotation Modal */}

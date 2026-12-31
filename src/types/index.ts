@@ -1755,6 +1755,91 @@ export interface TestimonialsDisplaySettings {
   updatedBy?: string;
 }
 
+// --- Trusted Brands (Home Page "Trusted by Leading Brands" slider) ---
+export interface TrustedBrand {
+  id: string;
+  name: string;
+  logoUrl: string;
+  /** Optional external link to brand site */
+  websiteUrl?: string;
+  displayOrder: number;
+  status: 'Published' | 'Draft';
+  archived?: boolean;
+  archivedAt?: string;
+  archivedBy?: string;
+  createdAt: string;
+  createdBy?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface TrustedBrandsDisplaySettings {
+  sectionHeading: string;
+  sectionSubtitle: string;
+  autoplayEnabled: boolean;
+  autoplayIntervalMs: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+// --- Customer Product Reviews ---
+export type ProductReviewStatus =
+  | 'Pending Review'
+  | 'Published'
+  | 'Rejected'
+  | 'Hidden'
+  | 'Reported / Under Investigation';
+
+export interface ProductReviewImage {
+  id: string;
+  url: string;
+  fileName?: string;
+  sizeBytes?: number;
+}
+
+export interface ProductReview {
+  id: string;
+  productId: string;
+  productName: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  /** Display name shown publicly (privacy-respecting) */
+  displayName: string;
+  rating: number; // 1-5
+  title?: string;
+  reviewText: string;
+  images: ProductReviewImage[];
+  /** Verified Purchase is ONLY set server-side after order verification */
+  verifiedPurchase: boolean;
+  orderId?: string;
+  status: ProductReviewStatus;
+  moderationReason?: string;
+  adminResponse?: {
+    text: string;
+    respondedAt: string;
+    respondedBy: string;
+    respondedByRole: string;
+  };
+  /** Soft-deleted flag (restorable) */
+  deleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedReason?: string;
+  /** Moderation/action history (append-only) */
+  moderationHistory?: Array<{
+    action: string;
+    by: string;
+    role: string;
+    at: string;
+    reason?: string;
+    detail?: string;
+  }>;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface AboutUsData {
   hero: {
     badge: string;
@@ -1827,6 +1912,13 @@ export interface CustomerAddress {
   isDefault?: boolean;
 }
 
+export type CustomerAccountStatus =
+  | 'Active'
+  | 'Inactive'
+  | 'Suspended'
+  | 'Pending Verification'
+  | 'Deleted / Archived';
+
 export interface CustomerAccount {
   id: string;
   name: string;
@@ -1840,6 +1932,27 @@ export interface CustomerAccount {
   profilePhotoUrl?: string;
   profilePhotoUpdatedAt?: string;
   isActive?: boolean;
+  /** Full administrative account status (Super Admin managed). */
+  accountStatus?: CustomerAccountStatus;
+  statusReason?: string;
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
+  /** Personal information */
+  altPhone?: string;
+  dateOfBirth?: string;
+  /** Business information */
+  businessType?: string;
+  panNumber?: string;
+  businessAddress?: string;
+  billingAddress?: string;
+  shippingAddress?: string;
+  state?: string;
+  district?: string;
+  city?: string;
+  pinCode?: string;
+  /** Customer category / type */
+  customerCategory?: 'Retail' | 'B2B' | 'Wholesale' | 'Hotel / Restaurant' | 'Dealer' | 'Other';
+  lastActivityAt?: string;
   lastLoginAt?: string;
   lastLogoutAt?: string;
   addresses: CustomerAddress[];
@@ -2888,6 +3001,8 @@ export interface WebsiteGlobalSettings {
   footerAboutText: string;
   footerCopyright: string;
   footerContactNote?: string;
+  /** Dedicated, fully admin-manageable Footer Management settings (Super Admin). Optional for backwards compatibility. */
+  footerSettings?: FooterSettings;
   primaryColor: string;
   accentColor: string;
   fontFamily: string;
@@ -2912,6 +3027,125 @@ export interface WebsiteGlobalSettings {
   headingAnimation?: HeadingAnimationSettings;
   updatedAt: string;
   updatedBy: string;
+}
+
+// --- Super Admin Footer Management (all footer sections fully editable) ---
+export type FooterLinkItem = {
+  id: string;
+  label: string;
+  /** Target: internal view slug (e.g. 'catalog'), '/' route, or full https URL. */
+  href: string;
+  visible: boolean;
+  order: number;
+  /** Optional icon key: 'instagram' | 'facebook' | 'youtube' | 'linkedin' | 'whatsapp' | '' */
+  icon?: string;
+  openInNewTab?: boolean;
+};
+
+export type FooterSectionKey =
+  | 'brand'
+  | 'quickLinks'
+  | 'products'
+  | 'contact'
+  | 'banking'
+  | 'serviceAreas'
+  | 'policies'
+  | 'bottom';
+
+export interface FooterSectionConfig {
+  key: FooterSectionKey;
+  enabled: boolean;
+  order: number;
+}
+
+export interface FooterBottomBarItem {
+  id: string;
+  kind: 'text' | 'link' | 'action';
+  label: string;
+  /** Link/route href for link kind. */
+  href?: string;
+  /** Action keys are rendered as buttons (staffLogin, adminLogin, replayWelcome, announcement). */
+  actionKey?: string;
+  visible: boolean;
+  order: number;
+  /** Optional icon key. */
+  icon?: string;
+}
+
+export interface FooterSettings {
+  /** Copyright line (supports {year} and {company} placeholders) */
+  copyrightText: string;
+  /** 'auto' = current year, or explicit year */
+  copyrightYear: 'auto' | string;
+  companyName: string;
+  aboutText: string;
+  /** Bottom-most single-line footer items (copyright + links + actions) */
+  bottomBarItems: FooterBottomBarItem[];
+  /** Navigation-style footer link columns */
+  quickLinks: FooterLinkItem[];
+  productLinks: FooterLinkItem[];
+  /** Contact block */
+  contact: {
+    enabled: boolean;
+    showAddress: boolean;
+    showPhone: boolean;
+    showEmail: boolean;
+    showWebsite: boolean;
+    showHours: boolean;
+    showGstin: boolean;
+    showPan: boolean;
+    address?: string;
+    phone?: string;
+    altPhone?: string;
+    email?: string;
+    website?: string;
+    businessHours?: string;
+    gstin?: string;
+    panNumber?: string;
+  };
+  /** Policy documents: link + content (stored for admin editing + view rendering) */
+  policies: Array<{
+    id: string;
+    label: string;
+    view: string;
+    visible: boolean;
+    order: number;
+    content?: string;
+  }>;
+  socialLinks: Array<{
+    id: string;
+    label: string;
+    url: string;
+    icon: string;
+    visible: boolean;
+    order: number;
+  }>;
+  /** Banking + service areas blocks */
+  bankingEnabled: boolean;
+  serviceAreasEnabled: boolean;
+  serviceAreasTitle?: string;
+  serviceAreasDescription?: string;
+  /** Section visibility and ordering */
+  sections: FooterSectionConfig[];
+  /** Appearance */
+  backgroundColor: string;
+  textColor: string;
+  accentColor: string;
+  borderColor: string;
+  fontSizePx: number;
+  fontWeight: number;
+  sectionSpacingPx: number;
+  alignment: 'left' | 'center' | 'between';
+  /** Bottom strip appearance */
+  bottomFontSizePx: number;
+  bottomTextColor: string;
+  bottomBackgroundColor: string;
+  bottomSeparator: string;
+  /** Publish state + timestamp */
+  updatedAt: string;
+  updatedBy: string;
+  publishedAt?: string;
+  publishedBy?: string;
 }
 
 export type HeadingAnimationEffect =
@@ -3087,7 +3321,7 @@ export interface WebsiteChangeHistoryEntry {
   timestamp: string;
   actorName: string;
   actorRole: string;
-  targetType: 'page' | 'global_settings' | 'product';
+  targetType: 'page' | 'global_settings' | 'footer_settings' | 'product';
   targetKey: string;
   targetLabel: string;
   action: string;

@@ -13,7 +13,7 @@ import {
   getRequiredPermissionsForRecordAction,
   RecordEntityType,
 } from '../utils/recordManagement';
-import { EmployeePermission, EmployeeRole, InquiryEmailPayloadSnapshot, Product, WebsitePageKey } from '../types';
+import { CustomerAccountStatus, EmployeePermission, EmployeeRole, InquiryEmailPayloadSnapshot, Product, WebsitePageKey } from '../types';
 import { isProductPubliclyVisible, stripRestrictedProductFields } from '../utils/productCatalog';
 import { WEBSITE_PAGE_META, isValidWebsitePageKey } from '../utils/websitePages';
 import {
@@ -579,6 +579,94 @@ app.post(
   }
 );
 
+// Trusted Brand logo + Product Review image uploads (PNG/JPG/WebP + sanitized SVG)
+const BRAND_LOGO_ALLOWED = ['.png', '.jpg', '.jpeg', '.webp', '.svg'];
+const REVIEW_IMAGE_ALLOWED = ['.png', '.jpg', '.jpeg', '.webp'];
+
+function sanitizeSvgForLite(raw: string): string {
+  let svg = String(raw || '').trim();
+  if (!svg || !/<svg[\s>]/i.test(svg)) return '';
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<\?xml[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|xlink:href)\s*=\s*("|')\s*javascript:[^"']*(\2)/gi, '$1="#"')
+    .replace(/\s(src|href|xlink:href)\s*=\s*("|')\s*https?:\/\/[^"']*(\2)/gi, '');
+  return svg;
+}
+
+// kind: 'brand-logo' | 'review-image'
+function handleUploadDataUrl(kind: 'brand-logo' | 'review-image', fileName: string, dataBase64: string) {
+  const rawName = path.basename(String(fileName || ''));
+  const ext = path.extname(rawName).toLowerCase();
+  const allowed = kind === 'brand-logo' ? BRAND_LOGO_ALLOWED : REVIEW_IMAGE_ALLOWED;
+  if (!ext || !allowed.includes(ext)) {
+    throw new Error(`Unsupported file type "${ext || 'unknown'}". Allowed: ${allowed.join(', ')}.`);
+  }
+  const cleaned = String(dataBase64 || '').includes(',') ? String(dataBase64).split(',')[1] : String(dataBase64 || '');
+  const buffer = Buffer.from(cleaned, 'base64');
+  if (!buffer.length) throw new Error('File payload is empty.');
+  const maxBytes = kind === 'brand-logo' ? 3 * 1024 * 1024 : 5 * 1024 * 1024;
+  if (buffer.length > maxBytes) throw new Error(`File exceeds maximum allowed size of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+
+  let outBuffer = buffer;
+  let outExt = ext;
+  if (ext === '.png' && !(buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)) {
+    throw new Error('Invalid PNG image file header.');
+  }
+  if ((ext === '.jpg' || ext === '.jpeg') && !(buffer[0] === 0xff && buffer[1] === 0xd8)) {
+    throw new Error('Invalid JPEG image file header.');
+  }
+  if (ext === '.webp' && buffer.slice(0, 4).toString('ascii') !== 'RIFF') {
+    throw new Error('Invalid WebP image file header.');
+  }
+  if (ext === '.svg') {
+    const safe = sanitizeSvgForLite(buffer.toString('utf-8'));
+    if (!safe) throw new Error('Invalid or unsafe SVG logo file.');
+    outBuffer = Buffer.from(safe, 'utf-8');
+  }
+
+  const safeStoredName = `kk-${kind}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${outExt}`;
+  const resolvedPath = path.resolve(WEBSITE_UPLOADS_DIR, safeStoredName);
+  if (!resolvedPath.startsWith(WEBSITE_UPLOADS_DIR + path.sep)) throw new Error('Invalid file destination path.');
+  fs.mkdirSync(WEBSITE_UPLOADS_DIR, { recursive: true });
+  fs.writeFileSync(resolvedPath, outBuffer);
+  return {
+    success: true,
+    url: `/api/uploads/website/${safeStoredName}`,
+    fileName: rawName,
+    storedName: safeStoredName,
+    sizeBytes: outBuffer.length,
+    mimeType: SERVED_WEBSITE_MEDIA_CONTENT_TYPES[outExt] || 'application/octet-stream',
+  };
+}
+
+app.post('/api/uploads/brand-logo', requireAnyPermission(['cms.global_settings', 'cms.manage', 'media.manage']), (req, res) => {
+  try {
+    const result = handleUploadDataUrl('brand-logo', String(req.body?.fileName || ''), String(req.body?.dataBase64 || ''));
+    res.status(201).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to upload brand logo.' });
+  }
+});
+
+app.post('/api/uploads/review-image', requireAuthenticatedUser, (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Please log in as a customer to upload review images.' });
+      return;
+    }
+    const result = handleUploadDataUrl('review-image', String(req.body?.fileName || ''), String(req.body?.dataBase64 || ''));
+    res.status(201).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to upload review image.' });
+  }
+});
+
 app.get('/api/uploads/website/:filename', (req, res) => {
   const filename = String(req.params.filename || '');
   if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
@@ -970,6 +1058,67 @@ app.put(
       });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Failed to save global settings.' });
+    }
+  }
+);
+
+// =========================================================================
+// FOOTER MANAGEMENT (Admin Dashboard -> Website Management -> Footer Management)
+// =========================================================================
+// Public endpoint: returns the LIVE footer settings (used by every website page).
+app.get('/api/website/footer', (req, res) => {
+  try {
+    const bundle = db.getPublishedWebsiteBundle();
+    res.json({
+      footerSettings: bundle.globalSettings.footerSettings || null,
+      globalSettings: bundle.globalSettings,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load footer settings.' });
+  }
+});
+
+// Admin: read footer settings (Super Admin / footer permission)
+app.get(
+  '/api/admin/website/footer',
+  requireAnyPermission(['cms.global_settings', 'cms.manage', 'settings.manage']),
+  (req, res) => {
+    try {
+      const bundle = db.getAdminWebsiteBundle();
+      res.json({
+        footerSettings: bundle.globalSettings.footerSettings,
+        globalSettings: bundle.globalSettings,
+        history: bundle.history,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load footer management data.' });
+    }
+  }
+);
+
+// Super Admin: save / publish footer management changes (persisted to DB).
+app.put(
+  '/api/admin/website/footer',
+  requireAnyPermission(['cms.global_settings', 'cms.manage', 'settings.manage']),
+  async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const publish = req.body?.publish !== false;
+      const payload = req.body?.footerSettings || req.body || {};
+      const result = await db.saveFooterSettings(
+        payload,
+        session?.name || 'Super Admin',
+        session?.role || 'super_admin',
+        publish
+      );
+      res.json({
+        success: true,
+        ...result,
+        publishedBundle: db.getPublishedWebsiteBundle(),
+        history: db.getWebsiteChangeHistory(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to save footer settings.' });
     }
   }
 );
@@ -3300,17 +3449,29 @@ app.post('/api/erp/stock-movements/:id/reverse', requirePermission('inventory.ma
   }
 });
 
-// Admin Customer Master Records (View, Edit, Archive, Restore)
+// Admin Customer Master Records (View, Edit, Status, Archive, Restore)
+// RBAC: view = customers.view (Super Admin, Sales Manager, Accounts);
+// edit = customers.manage (Super Admin, Sales Manager); status/delete = super_admin only.
 app.get('/api/admin/customers', requirePermission('customers.view'), (_req, res) => {
   res.json(db.listAdminCustomers());
 });
 
-app.put('/api/admin/customers/:id', requirePermission('customers.view'), async (req, res) => {
+app.put('/api/admin/customers/:id', requirePermission('customers.manage'), async (req, res) => {
   try {
     const session = (req as any).authSession;
+    // Strip privileged fields from the general edit payload to prevent accidental escalation.
+    const body = { ...(req.body || {}) };
+    delete body.accountStatus;
+    delete body.passwordHash;
+    delete body.password;
+    delete body.archived;
+    delete body.archivedAt;
+    delete body.archivedBy;
+    delete body.archiveReason;
+    delete body.isActive;
     const customer = await db.updateAdminCustomer(
       req.params.id,
-      req.body || {},
+      body,
       session?.name || 'Admin',
       session?.role || 'super_admin'
     );
@@ -3320,14 +3481,49 @@ app.put('/api/admin/customers/:id', requirePermission('customers.view'), async (
   }
 });
 
-app.post('/api/admin/customers/:id/archive', requirePermission('customers.view'), async (req, res) => {
+// Change account status: Active / Inactive / Suspended / Pending Verification / Deleted / Archived
+// Restricted to Super Admin (governance operation).
+app.post('/api/admin/customers/:id/status', requirePermission('customers.manage'), async (req, res) => {
   try {
     const session = (req as any).authSession;
+    const isSuperAdmin = session?.role === 'super_admin' || session?.role === 'admin';
+    if (!isSuperAdmin) {
+      res.status(403).json({ error: 'Only Super Admin can change customer account status.' });
+      return;
+    }
+    const allowed: CustomerAccountStatus[] = ['Active', 'Inactive', 'Suspended', 'Pending Verification', 'Deleted / Archived'];
+    const status = String(req.body?.status || '') as CustomerAccountStatus;
+    if (!allowed.includes(status)) {
+      res.status(400).json({ error: `Invalid status. Allowed: ${allowed.join(', ')}` });
+      return;
+    }
+    const customer = await db.setAdminCustomerStatus(
+      req.params.id,
+      status,
+      String(req.body?.reason || ''),
+      session?.name || 'Super Admin',
+      'super_admin'
+    );
+    res.json({ success: true, customer });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Archive (soft delete) — Super Admin only. Financial/order/invoice/payment records are preserved.
+app.post('/api/admin/customers/:id/archive', requirePermission('customers.manage'), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const isSuperAdmin = session?.role === 'super_admin' || session?.role === 'admin';
+    if (!isSuperAdmin) {
+      res.status(403).json({ error: 'Only Super Admin can archive customer accounts.' });
+      return;
+    }
     const customer = await db.archiveAdminCustomer(
       req.params.id,
       String(req.body?.reason || ''),
-      session?.name || 'Admin',
-      session?.role || 'super_admin'
+      session?.name || 'Super Admin',
+      'super_admin'
     );
     res.json({ success: true, customer });
   } catch (err: any) {
@@ -3335,13 +3531,18 @@ app.post('/api/admin/customers/:id/archive', requirePermission('customers.view')
   }
 });
 
-app.post('/api/admin/customers/:id/restore', requirePermission('customers.view'), async (req, res) => {
+app.post('/api/admin/customers/:id/restore', requirePermission('customers.manage'), async (req, res) => {
   try {
     const session = (req as any).authSession;
+    const isSuperAdmin = session?.role === 'super_admin' || session?.role === 'admin';
+    if (!isSuperAdmin) {
+      res.status(403).json({ error: 'Only Super Admin can restore customer accounts.' });
+      return;
+    }
     const customer = await db.restoreAdminCustomer(
       req.params.id,
-      session?.name || 'Admin',
-      session?.role || 'super_admin'
+      session?.name || 'Super Admin',
+      'super_admin'
     );
     res.json({ success: true, customer });
   } catch (err: any) {
@@ -3827,6 +4028,242 @@ app.put('/api/admin/testimonials-settings', requirePermission('testimonials.mana
     res.json({ success: true, settings });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to update testimonial settings.' });
+  }
+});
+
+// --- Trusted Brands (Home Page "Trusted by Leading Brands" slider) ---
+const BRAND_MANAGE_PERMS: EmployeePermission[] = ['cms.global_settings', 'cms.manage', 'media.manage'];
+
+app.get('/api/trusted-brands', (_req, res) => {
+  try {
+    res.json(db.getPublicTrustedBrandsBundle());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load brands.' });
+  }
+});
+
+app.get('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), (_req, res) => {
+  try {
+    res.json(db.listAdminTrustedBrands());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load brands.' });
+  }
+});
+
+app.post('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const brand = await db.createTrustedBrand(req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.status(201).json({ success: true, brand });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to create brand.' });
+  }
+});
+
+app.put('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const brand = await db.updateTrustedBrand(req.params.id, req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.json({ success: true, brand });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to update brand.' });
+  }
+});
+
+app.delete('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const result = await db.deleteTrustedBrand(req.params.id, session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to delete brand.' });
+  }
+});
+
+app.put('/api/admin/trusted-brands-reorder', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const brands = await db.reorderTrustedBrands(Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [], session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.json({ success: true, brands });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to reorder brands.' });
+  }
+});
+
+app.put('/api/admin/trusted-brands-settings', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const settings = await db.updateTrustedBrandsSettings(req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.json({ success: true, settings });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to update brand settings.' });
+  }
+});
+
+// --- Customer Product Reviews ---
+// Public: published reviews + genuine average/count for a product
+app.get('/api/products/:productId/reviews', (req, res) => {
+  try {
+    const data = db.getPublicProductReviews(String(req.params.productId || ''));
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load product reviews.' });
+  }
+});
+
+// Public summaries for a batch of product ids (product catalog star display)
+app.post('/api/products/review-summaries', (req, res) => {
+  try {
+    const ids: string[] = Array.isArray(req.body?.productIds) ? req.body.productIds.map((x: any) => String(x)) : [];
+    res.json(db.getPublicReviewSummaries(ids));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load review summaries.' });
+  }
+});
+
+// Customer: submit a review (must be authenticated as customer; verified purchase computed server-side)
+app.post('/api/products/:productId/reviews', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Please log in as a customer to submit a product review.' });
+      return;
+    }
+    const productId = String(req.params.productId || '');
+    const body = req.body || {};
+    const images = Array.isArray(body.images)
+      ? body.images.map((img: any) => ({ url: String(img?.url || ''), fileName: img?.fileName, sizeBytes: img?.sizeBytes }))
+      : [];
+    const result = await db.submitProductReview(session.userId, {
+      productId,
+      rating: Number(body.rating),
+      title: body.title,
+      reviewText: body.reviewText,
+      images,
+    });
+    if (!result.success) {
+      res.status(400).json({ error: result.error || 'Could not submit review.' });
+      return;
+    }
+    res.status(201).json({ success: true, review: result.review });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not submit review.' });
+  }
+});
+
+// Customer: edit own review
+app.put('/api/products/reviews/:reviewId', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Customer login required.' });
+      return;
+    }
+    const body = req.body || {};
+    const result = await db.updateOwnProductReview(session.userId, String(req.params.reviewId || ''), {
+      rating: Number(body.rating),
+      title: body.title,
+      reviewText: body.reviewText,
+      images: Array.isArray(body.images) ? body.images : undefined,
+    });
+    if (!result.success) {
+      res.status(400).json({ error: result.error || 'Could not update review.' });
+      return;
+    }
+    res.json({ success: true, review: result.review });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not update review.' });
+  }
+});
+
+// Customer: view own reviews
+app.get('/api/customer/my-reviews', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Customer login required.' });
+      return;
+    }
+    res.json({ reviews: db.listCustomerProductReviews(session.userId) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load your reviews.' });
+  }
+});
+
+// --- Admin: Customer Product Reviews Manager ---
+// View: existing review-related CMS perms; moderation: Super Admin / testimonials.manage (Sales Manager may respond only).
+const REVIEW_VIEW_PERMS: EmployeePermission[] = ['testimonials.manage', 'cms.manage', 'cms.global_settings', 'orders.manage', 'products.view'];
+
+app.get('/api/admin/product-reviews', requireAnyPermission(REVIEW_VIEW_PERMS), (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const canModerate =
+      session?.role === 'super_admin' || session?.role === 'admin' || hasEmployeePermission(session, 'testimonials.manage');
+    const canRespond =
+      canModerate || hasEmployeePermission(session, 'orders.manage') || (session?.role === 'sales_manager') === true;
+    const status = req.query.status ? String(req.query.status) : undefined;
+    const verified = req.query.verified ? String(req.query.verified) : undefined;
+    const rating = req.query.rating ? Number(req.query.rating) : undefined;
+    const search = req.query.search ? String(req.query.search) : undefined;
+    const data = db.listAdminProductReviews({ status, verified, rating, search });
+    res.json({ ...data, permissions: { canModerate, canRespond } });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load reviews.' });
+  }
+});
+
+app.post('/api/admin/product-reviews/:id/:action', requireAuthenticatedUser, async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const action = String(req.params.action || '');
+    const isSuper = session?.role === 'super_admin' || session?.role === 'admin';
+    const canModerate = isSuper || hasEmployeePermission(session, 'testimonials.manage');
+    const canRespond = canModerate || session?.role === 'sales_manager' || hasEmployeePermission(session, 'orders.manage');
+    const allowed = ['publish', 'reject', 'hide', 'unhide', 'report', 'delete', 'restore', 'respond'];
+    if (!allowed.includes(action)) {
+      res.status(400).json({ error: 'Invalid review action.' });
+      return;
+    }
+    if (action === 'respond') {
+      if (!canRespond) {
+        res.status(403).json({ error: 'You do not have permission to respond to reviews.' });
+        return;
+      }
+    } else if (!canModerate) {
+      res.status(403).json({ error: 'Only Super Admin / authorized CMS managers can moderate reviews.' });
+      return;
+    }
+    if ((action === 'delete' || action === 'restore') && !isSuper && !hasEmployeePermission(session, 'testimonials.manage')) {
+      res.status(403).json({ error: 'Deletion / restoration requires higher authorization.' });
+      return;
+    }
+    const review = await db.moderateProductReview(
+      String(req.params.id),
+      action as any,
+      { reason: req.body?.reason, responseText: req.body?.responseText },
+      session?.name || 'Super Admin',
+      session?.role || 'super_admin'
+    );
+    res.json({ success: true, review });
+  } catch (err: any) {
+    const code = String(err?.message || '').toLowerCase().includes('not found') ? 404 : 400;
+    res.status(code).json({ error: err?.message || 'Failed to update review.' });
+  }
+});
+
+app.delete('/api/admin/product-reviews/:id/response', requireAnyPermission(REVIEW_VIEW_PERMS), async (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    const isSuper = session?.role === 'super_admin' || session?.role === 'admin';
+    const canModerate = isSuper || hasEmployeePermission(session, 'testimonials.manage') || session?.role === 'sales_manager';
+    if (!canModerate) {
+      res.status(403).json({ error: 'You do not have permission to delete admin responses.' });
+      return;
+    }
+    const review = await db.deleteProductReviewResponse(String(req.params.id), session?.name || 'Super Admin', session?.role || 'super_admin');
+    res.json({ success: true, review });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to delete admin response.' });
   }
 });
 
@@ -4508,8 +4945,22 @@ app.get('/api/customer/profile', requireAuthenticatedUser, (req, res) => {
     name: account.name,
     email: account.email,
     phone: account.phone,
+    altPhone: account.altPhone || '',
+    dateOfBirth: account.dateOfBirth || '',
     companyName: account.companyName || '',
+    businessType: account.businessType || '',
     gstin: account.gstin || '',
+    panNumber: account.panNumber || '',
+    businessAddress: account.businessAddress || '',
+    billingAddress: account.billingAddress || '',
+    shippingAddress: account.shippingAddress || '',
+    state: account.state || '',
+    district: account.district || '',
+    city: account.city || '',
+    pinCode: account.pinCode || '',
+    customerCategory: account.customerCategory || '',
+    profilePhotoUrl: account.profilePhotoUrl || '',
+    accountStatus: account.accountStatus || (account.archived ? 'Deleted / Archived' : account.isActive === false ? 'Inactive' : 'Active'),
     addresses: account.addresses || [],
     createdAt: account.createdAt,
   });
