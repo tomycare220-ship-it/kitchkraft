@@ -1056,6 +1056,16 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                     <p className="text-[10px] text-slate-400 mt-0.5">
                                       Order: <strong className="font-mono text-slate-700">{ord.orderNumber}</strong>
                                     </p>
+                                    {deliveryFacts.isDelivered && primaryItem?.productId && (
+                                      <button
+                                        type="button"
+                                        onClick={onNavigateCatalog}
+                                        className="mt-2 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#07834B] text-white text-[10px] font-bold hover:bg-emerald-800 cursor-pointer"
+                                      >
+                                        <MessageSquare className="w-3 h-3" />
+                                        View Product &amp; Write Review
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               </td>
