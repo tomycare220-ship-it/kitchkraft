@@ -6,21 +6,44 @@ At the time of this release the production API reported:
 
 - `configured: true`, `host: smtp.titan.email`, `port: 587`, `secure: false`, `login = info@kitchkraft.in`
 - **`lastDelivery.status: "failed"` with `535 5.7.8 authentication failed`**
+- `SMTP_FROM = kitchkraftindustries@gmail.com` while `SMTP_USER = info@kitchkraft.in` (sender ≠ login)
+- `SMTP_PASS` is still the sample value `ABcd@#12` (8 chars) from `.env.example`
 
-### Root cause (confirmed directly on the VPS)
+### Root cause (confirmed directly on the VPS + the live API on 2027-01-01)
 
 1. **The live `.env` contains the sample password from `.env.example`** — `SMTP_PASS` is 8 characters
    and equals `ABcd@#12`, the value that was committed in the template (it is not a real mailbox
    password). A live `nodemailer.verify()` on the VPS returns **`535 5.7.8 authentication failed`**
    on both port 587 and 465. That is why every enquiry email fails while the lead still saves.
-2. **Sender/login mismatch**: `SMTP_FROM` was `kitchkraftindustries@gmail.com` while the login is
-   `info@kitchkraft.in`. Even with a correct password, Titan rejects a sender that is not the
-   authenticated mailbox. `SMTP_FROM` must be the Titan mailbox address.
+2. **Sender/login mismatch**: `SMTP_FROM` is `kitchkraftindustries@gmail.com` while the login is
+   `info@kitchkraft.in`. Titan rejects a sender that is not the authenticated mailbox.
+   **Code fix (this release):** `resolveSmtpFromAddress()` now pins the From address to the
+   `SMTP_USER` mailbox whenever `SMTP_FROM` points at a different address, so this class of failure
+   is neutralised even before the operator edits `.env`.
 
-**The only missing item is the real Titan mailbox password for `info@kitchkraft.in`** — it is a
-secret that only you can supply (it is never committed and not present anywhere in the repo).
-Everything else (code, validation, template, retry, logging, UI feedback) is fixed and deployed by
-this release.
+**The only remaining blocker is the real mailbox password for `info@kitchkraft.in`** — it is a
+secret that only you can supply (never committed). Everything else (code, validation, template,
+retry, logging, UI feedback) is fixed by this release.
+
+### Additional SMTP hardening shipped in this release
+
+- **Gmail App Password handling**: Google displays App Passwords as `abcd efgh ijkl mnop`; pasted
+  with spaces they fail AUTH. `resolveSmtpConfig()` now strips spaces from `SMTP_PASS` for
+  `smtp.gmail.com` hosts and `getSmtpDiagnostics()` warns when a Gmail host uses a password that
+  is not 16 characters.
+- **TLS enforcement**: STARTTLS is negotiated (`requireTLS` for non-secure ports unless
+  `SMTP_ALLOW_NO_AUTH=true` for local dev relays) with TLS 1.2 minimum, and IPv4 is preferred for
+  Gmail (avoids IPv6 connect timeouts on hosts without an IPv6 route).
+- **Retry policy**: transient SMTP failures retry 3× in-process (0.5s, 1.5s back-off) plus the
+  existing background retry (1 min, 5 min). Auth/config/recipient errors are never retried.
+- **Duplicate-email prevention**: the admin Retry endpoint now returns the existing receipt
+  (`alreadySent: true`) if the log row is already `sent` instead of sending a second copy;
+  background retries and manual retries still share the same log row (attempts increment in place).
+- **Customer confirmation tracking**: the customer confirmation copy's outcome is persisted on
+  the same log row (`customerConfirmationStatus`, `customerConfirmationErrorCode`) and surfaced
+  in the public email-status probe, the admin delivery log table, and the customer message.
+- **Secret-safe logging**: `sanitizeSmtpErrorText()` redacts raw, space-stripped and grouped
+  forms of the password from all error logs, stored log errors, and API error payloads.
 
 > Note: the previously committed sample password in `.env.example` has been removed from the template
 > (if that value was ever a real password on any account, rotate it).

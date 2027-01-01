@@ -5358,7 +5358,33 @@ export const api = {
       headers: authHeaders(),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not remove the order.');
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Could not remove the order.');
+      err.status = res.status;
+      err.blocked = Boolean(data.blocked);
+      throw err;
+    }
+    return data;
+  },
+
+  /**
+   * Customer: delete one of their OWN orders (soft delete — the record stays with
+   * staff for finance/audit, only the customer's order list hides it).
+   */
+  async deleteCustomerOrder(
+    orderId: string
+  ): Promise<{ success: boolean; orderId: string; orderNumber: string; deletedAt: string }> {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/customer`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(data.error || 'Could not delete the order.');
+      err.status = res.status;
+      err.blocked = Boolean(data.blocked);
+      throw err;
+    }
     return data;
   },
 

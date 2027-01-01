@@ -485,6 +485,12 @@ export interface Order {
   /** ISO timestamp when the customer chose "Remove from My Orders" (hides from the
    *  customer's list only — staff still see the full record for finance/audit). */
   hiddenForCustomerAt?: string;
+  /** ISO timestamp when the customer deleted this order (soft delete). The record,
+   *  invoice and payment rows are preserved for staff/audit; only the customer's
+   *  own order list hides it. */
+  customerDeletedAt?: string;
+  /** Name of the customer who deleted the order. */
+  customerDeletedBy?: string;
   /** Delivered orders are locked for normal processing. Admin permission can unlock only the complaint window. */
   deliveryLocked?: boolean;
 }
@@ -1392,6 +1398,9 @@ export interface InquiryEmailDeliveryLog {
   sentAt?: string;
   triggeredBy?: string;
   payloadSnapshot?: InquiryEmailPayloadSnapshot;
+  /** Outcome of the courtesy confirmation copy sent to the customer after the sales-desk email is accepted. */
+  customerConfirmationStatus?: 'sent' | 'failed' | 'skipped';
+  customerConfirmationErrorCode?: string;
 }
 
 export interface EmailConnectionStatus {

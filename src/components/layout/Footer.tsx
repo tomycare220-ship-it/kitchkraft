@@ -49,49 +49,53 @@ interface FooterProps {
 
 // Official, recognisable platform icons rendered inline (single-row social bar).
 const InstagramIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.9"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" />
-    <circle cx="12" cy="12" r="4.2" />
-    <circle cx="17.4" cy="6.6" r="1.1" fill="currentColor" stroke="none" />
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <linearGradient id="kk-instagram-gradient" x1="0%" y1="100%" x2="100%" y2="0%">
+        <stop offset="0%" stopColor="#FEDA75" />
+        <stop offset="25%" stopColor="#FA7E1E" />
+        <stop offset="50%" stopColor="#D62976" />
+        <stop offset="75%" stopColor="#962FBF" />
+        <stop offset="100%" stopColor="#4F5BD5" />
+      </linearGradient>
+    </defs>
+    <rect x="1" y="1" width="22" height="22" rx="6.2" fill="url(#kk-instagram-gradient)" />
+    <rect x="2.6" y="2.6" width="18.8" height="18.8" rx="4.7" fill="none" stroke="#ffffff" strokeWidth="1.7" />
+    <circle cx="12" cy="12" r="4.25" fill="none" stroke="#ffffff" strokeWidth="1.7" />
+    <circle cx="17.35" cy="6.65" r="1.15" fill="#ffffff" />
   </svg>
 );
 const FacebookIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="currentColor"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="M13.6 22v-8.2h2.8l.42-3.25h-3.22V8.47c0-.94.26-1.58 1.61-1.58h1.72V3.98c-.3-.04-1.32-.13-2.5-.13-2.48 0-4.18 1.51-4.18 4.29v2.39H7.46v3.25h2.79V22h3.35Z" />
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="1" y="1" width="22" height="22" rx="6" fill="#1877F2" />
+    <path
+      d="M13.55 22v-8.1h2.72l.41-3.16h-3.13V8.72c0-.91.25-1.54 1.56-1.54h1.67V4.35c-.29-.04-1.28-.13-2.43-.13-2.4 0-4.05 1.47-4.05 4.16v2.32H7.58v3.16h2.72V22h3.25Z"
+      fill="#ffffff"
+    />
   </svg>
 );
 const YoutubeIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="currentColor"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="M21.6 7.2a2.5 2.5 0 0 0-1.76-1.77C18.25 5 12 5 12 5s-6.25 0-7.84.43A2.5 2.5 0 0 0 2.4 7.2 26 26 0 0 0 2 12a26 26 0 0 0 .4 4.8 2.5 2.5 0 0 0 1.76 1.77C5.75 19 12 19 12 19s6.25 0 7.84-.43a2.5 2.5 0 0 0 1.76-1.77A26 26 0 0 0 22 12a26 26 0 0 0-.4-4.8ZM10 15.2V8.8L15.5 12 10 15.2Z" />
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="1" y="4.2" width="22" height="15.6" rx="4.6" fill="#FF0000" />
+    <path d="M9.6 8.4v7.2l6.2-3.6-6.2-3.6Z" fill="#ffffff" />
   </svg>
 );
 const LinkedinIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M4.98 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM3 9h4v12H3V9Zm6.5 0h3.8v1.7h.05c.53-1 1.83-2.05 3.77-2.05 4.03 0 4.78 2.65 4.78 6.1V21h-4v-5.35c0-1.28-.02-2.92-1.78-2.92-1.78 0-2.05 1.39-2.05 2.83V21h-4V9Z" />
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="1" y="1" width="22" height="22" rx="5" fill="#0A66C2" />
+    <path
+      d="M6.9 9.3H10V19H6.9V9.3ZM6.9 5.9a1.8 1.8 0 0 1 0 3.6 1.8 1.8 0 0 1 0-3.6ZM12.4 9.3h2.9v1.32h.04c.41-.78 1.41-1.6 2.9-1.6 3.1 0 3.67 2.04 3.67 4.7V19h-3.1v-4.68c0-1.12-.02-2.56-1.56-2.56-1.56 0-1.8 1.22-1.8 2.48V19h-3.1V9.3Z"
+      fill="#ffffff"
+    />
   </svg>
 );
 const WhatsappIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-5.9c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.5.1-.2.2-.6.8-.8 1-.1.2-.3.2-.5.1-.7-.3-1.4-.7-2-1.3-.5-.5-.9-1.1-1.2-1.7-.1-.2 0-.4.1-.5.1-.1.3-.3.4-.5.1-.2.1-.3 0-.5-.1-.2-.5-1.3-.7-1.8-.2-.4-.4-.4-.5-.4h-.5c-.2 0-.5.1-.7.3-.2.2-.9.9-.9 2.1 0 1.3.9 2.5 1 2.6.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.8 3 .7.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z" />
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="1" y="1" width="22" height="22" rx="6" fill="#25D366" />
+    <path
+      d="M12.04 4.3a7.7 7.7 0 0 0-6.65 11.6L4.3 19.6l3.8-1a7.7 7.7 0 1 0 3.94-14.3Zm0 13.95a6.3 6.3 0 0 1-3.2-.87l-.24-.14-2.35.62.63-2.3-.15-.24a6.35 6.35 0 1 1 5.31 2.93Zm3.52-4.7c-.19-.1-1.13-.56-1.3-.62-.17-.06-.29-.1-.42.1-.12.18-.47.62-.58.75-.1.12-.22.14-.4.05-.56-.28-1.16-.62-1.66-1.17-.42-.45-.7-.78-.98-1.3-.1-.18 0-.33.08-.43.1-.1.22-.26.33-.4.1-.13.06-.24 0-.4-.08-.15-.42-1.02-.58-1.4-.15-.36-.3-.3-.42-.3h-.4c-.13 0-.33.06-.5.26-.17.2-.72.7-.72 1.68 0 1 .73 1.96.83 2.1.1.12 1.42 2.17 3.44 3.04 1.3.54 1.8.58 2.44.48.4-.06 1.1-.45 1.25-.88.15-.43.15-.8.1-.88-.04-.08-.16-.13-.35-.23Z"
+      fill="#ffffff"
+    />
   </svg>
 );
 
@@ -102,23 +106,27 @@ const SOCIAL_ICON_MAP: Record<
   instagram: {
     Icon: InstagramIcon,
     hoverClass:
-      "hover:border-pink-400 hover:bg-gradient-to-br hover:from-[#f9ce34]/20 hover:via-[#ee2a7b]/20 hover:to-[#6228d7]/20 hover:text-pink-300",
+      "hover:border-[#E1306C] hover:shadow-[0_10px_28px_-6px_rgba(225,48,108,0.7)] hover:ring-2 hover:ring-[#E1306C]/40",
   },
   facebook: {
     Icon: FacebookIcon,
-    hoverClass: "hover:border-[#1877F2] hover:bg-[#1877F2]/15 hover:text-[#8ab4f8]",
+    hoverClass:
+      "hover:border-[#1877F2] hover:shadow-[0_10px_28px_-6px_rgba(24,119,242,0.7)] hover:ring-2 hover:ring-[#1877F2]/40",
   },
   youtube: {
     Icon: YoutubeIcon,
-    hoverClass: "hover:border-[#FF0000] hover:bg-[#FF0000]/15 hover:text-red-400",
+    hoverClass:
+      "hover:border-[#FF0000] hover:shadow-[0_10px_28px_-6px_rgba(255,0,0,0.65)] hover:ring-2 hover:ring-[#FF0000]/40",
   },
   linkedin: {
     Icon: LinkedinIcon,
-    hoverClass: "hover:border-[#0A66C2] hover:bg-[#0A66C2]/15 hover:text-sky-300",
+    hoverClass:
+      "hover:border-[#0A66C2] hover:shadow-[0_10px_28px_-6px_rgba(10,102,194,0.7)] hover:ring-2 hover:ring-[#0A66C2]/40",
   },
   whatsapp: {
     Icon: WhatsappIcon,
-    hoverClass: "hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-300",
+    hoverClass:
+      "hover:border-[#25D366] hover:shadow-[0_10px_28px_-6px_rgba(37,211,102,0.7)] hover:ring-2 hover:ring-[#25D366]/40",
   },
 };
 
@@ -171,6 +179,29 @@ export const Footer: React.FC<FooterProps> = ({
     globalSettings?.socialLinks || websiteCms?.socialLinks || null,
   );
 
+  // The official KitchKraft profile for a platform (verified URLs in companyProfile.ts).
+  // Any admin-configured link that is blank or points at a generic platform root
+  // (e.g. "https://facebook.com") is replaced by the official profile so the colourful
+  // brand icons never lead to a dead page.
+  const officialSocialForKey = (key: string, label: string, configuredUrl?: string): string => {
+    const platform = /instagram/i.test(key + " " + label)
+      ? "instagram"
+      : /facebook/i.test(key + " " + label)
+      ? "facebook"
+      : /you\s*tube|yt/i.test(key + " " + label)
+      ? "youtube"
+      : null;
+    if (!platform) return configuredUrl || "";
+    const official = (social as any)[platform] || OFFICIAL_SOCIAL_LINKS[platform];
+    const url = (configuredUrl || "").trim();
+    const isPlaceholder =
+      !url ||
+      !/^https?:\/\//i.test(url) ||
+      /^https?:\/\/(www\.)?(instagram|facebook|youtube)\.com\/?$/i.test(url) ||
+      /^https?:\/\/(www\.)?youtu\.be\/?$/i.test(url);
+    return isPlaceholder ? official : url;
+  };
+
   // Social media items — from admin-managed footerSettings.socialLinks (fallback official order)
   const socialItems = useMemo(() => {
     const configured = (fs.socialLinks || [])
@@ -189,7 +220,7 @@ export const Footer: React.FC<FooterProps> = ({
         return {
           key: s.id,
           label: s.label,
-          href: s.url,
+          href: officialSocialForKey(iconKey, s.label, s.url),
           Icon: mapped.Icon,
           hoverClass: mapped.hoverClass,
         };
@@ -671,9 +702,9 @@ export const Footer: React.FC<FooterProps> = ({
                         aria-label={`KitchKraft on ${s.label}`}
                         title={`KitchKraft on ${s.label}`}
                         data-testid={`footer-social-${s.key}`}
-                        className={`group inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg shrink-0 ${s.hoverClass}`}
+                        className={`group inline-flex items-center justify-center w-11 h-11 sm:w-10 sm:h-10 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg shrink-0 ${s.hoverClass}`}
                       >
-                        <Icon className="w-[18px] h-[18px] transition-transform duration-200 group-hover:scale-110" />
+                        <Icon className="w-5 h-5 sm:w-[19px] sm:h-[19px] transition-transform duration-300 ease-out group-hover:scale-110 group-active:scale-95" />
                       </a>
                     );
                   })}

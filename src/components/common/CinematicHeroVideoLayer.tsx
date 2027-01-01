@@ -67,11 +67,15 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
   const [activeIndex, setActiveIndex] = useState(0);
   const [videoReady, setVideoReady] = useState(false);
   const [autoplayFailed, setAutoplayFailed] = useState(false);
-  // The hero video (often several MB) is only mounted AFTER the page has painted
-  // and the browser is idle, on connections that are not data-saver/2G/3G. Until
-  // then the instant poster image is shown — this removes the multi-second
-  // white/slow first paint caused by the video download competing with JS/CSS.
-  const [allowVideoMount, setAllowVideoMount] = useState(false);
+  // The hero video is mounted IMMEDIATELY on first render (no idle/timer gate) so the
+  // background video starts playing as soon as the website opens. The poster image is
+  // still rendered underneath as an instant visual fallback until the first frame of the
+  // video is decoded, and remains the graceful fallback on slow connections / data-saver.
+  const conn = typeof navigator !== 'undefined' ? (navigator as any).connection : undefined;
+  const connType = String(conn?.effectiveType || '');
+  const saveData = Boolean(conn?.saveData);
+  const isVerySlowConnection = saveData || connType === 'slow-2g' || connType === '2g';
+  const allowVideoMount = !isVerySlowConnection;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -118,42 +122,6 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       window.removeEventListener(CACHE_UPDATE_EVENT, onCacheInvalidated);
     };
   }, [pageKey, isPreviewMode, previewPayload]);
-
-  // Defer hero video mounting until after first paint + idle (and skip on slow
-  // connections / data-saver) so the poster shows instantly and the video streams in
-  // when the page is quiet. Admin previews skip the gate so playback is immediate.
-  useEffect(() => {
-    if (isPreviewMode) {
-      setAllowVideoMount(true);
-      return;
-    }
-    if (typeof window === 'undefined') return;
-    // Respect the user's Data Saver preference and very slow connections:
-    const conn = (navigator as any).connection;
-    const connType = String(conn?.effectiveType || '');
-    const saveData = Boolean(conn?.saveData);
-    if (saveData || connType === 'slow-2g' || connType === '2g') {
-      setAllowVideoMount(false);
-      return;
-    }
-    let cancelled = false;
-    const start = () => {
-      if (cancelled) return;
-      // Wait a little after load so the critical hero content paints first.
-      const schedule = () => {
-        if (cancelled) return;
-        setAllowVideoMount(true);
-      };
-      const idle = (window as any).requestIdleCallback;
-      if (typeof idle === 'function') idle(schedule, { timeout: 2500 });
-      else window.setTimeout(schedule, 1200);
-    };
-    const timer = window.setTimeout(start, pageKey === 'home' ? 1500 : 600);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [isPreviewMode, pageKey]);
 
   // Track responsive mobile viewport unless forced by admin preview
   useEffect(() => {
@@ -224,9 +192,42 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       : '';
   const currentPosterUrl = mobileHomePosterUrl || configuredPosterUrl;
 
-  // Whether the <video> element should be mounted (mode=video, not failed, after the defer gate).
+  // When an optimized WebM sibling exists next to the MP4 (same URL with a .webm
+  // extension), offer it as the first source so browsers that support VP9 pick the
+  // smaller, faster-to-start file. The MP4 stays the universal fallback.
+  const webmFallbackUrl = useMemo(() => {
+    if (!currentVideoUrl || !/\.mp4($|\?)/i.test(currentVideoUrl)) return '';
+    return currentVideoUrl.replace(/\.mp4($|\?)/i, '.webm$1');
+  }, [currentVideoUrl]);
+
+  // Whether the <video> element should be mounted. It mounts on first render (no timer /
+  // idle gate) so the hero background video plays immediately when the site opens; the
+  // poster below is only the instant visual fallback until the first video frame is ready.
   const showVideoTag =
     resolved.mode === 'video' && Boolean(currentVideoUrl) && !autoplayFailed && allowVideoMount;
+
+  // Autoplay restrictions fallback: if the browser blocked autoplay (e.g. iOS Low Power
+  // Mode, strict policies), retry on the first user gesture so the video starts gracefully
+  // instead of staying on the poster.
+  useEffect(() => {
+    if (!autoplayFailed || !showVideoTag) return;
+    const el = videoRef.current;
+    if (!el) return;
+    const tryResume = () => {
+      el.muted = true;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          setAutoplayFailed(false);
+          cleanup();
+        }).catch(() => {});
+      }
+    };
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'scroll'];
+    const cleanup = () => events.forEach((ev) => window.removeEventListener(ev, tryResume));
+    events.forEach((ev) => window.addEventListener(ev, tryResume, { passive: true, once: true }));
+    return cleanup;
+  }, [autoplayFailed, showVideoTag]);
 
   // Apply playbackRate, start/end clip trimming, and autoplay safely
   useEffect(() => {
@@ -265,6 +266,12 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       }
     };
 
+    const handleLoadedData = () => {
+      // First decoded frame is available — show the video immediately (do not wait for
+      // the full `canplay` buffer) so there is no multi-second poster flash.
+      setVideoReady(true);
+    };
+
     const handleCanPlay = () => {
       setVideoReady(true);
     };
@@ -281,6 +288,7 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
     };
 
     el.addEventListener('loadedmetadata', handleLoadedMetadata);
+    el.addEventListener('loadeddata', handleLoadedData);
     el.addEventListener('canplay', handleCanPlay);
     el.addEventListener('timeupdate', handleTimeUpdate);
 
@@ -288,12 +296,13 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
     if (el.readyState >= 1) {
       handleLoadedMetadata();
     }
-    if (el.readyState >= 3) {
+    if (el.readyState >= 2) {
       setVideoReady(true);
     }
 
     return () => {
       el.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      el.removeEventListener('loadeddata', handleLoadedData);
       el.removeEventListener('canplay', handleCanPlay);
       el.removeEventListener('timeupdate', handleTimeUpdate);
     };
@@ -371,8 +380,10 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       aria-hidden="true"
       className={`pointer-events-none absolute inset-0 z-0 overflow-hidden select-none bg-[#0B162C] ${className}`}
     >
-      {/* Instant Poster / Fallback Backdrop */}
-      {currentPosterUrl && (
+      {/* Fallback Poster Backdrop — only shown while the video has no decoded frame yet,
+          or when the video cannot play (very slow connection / autoplay blocked / no video).
+          Once the video is ready it is the only visible layer (no static image first). */}
+      {currentPosterUrl && !(showVideoTag && videoReady) && (
         <img
           src={currentPosterUrl}
           alt=""
@@ -406,13 +417,12 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
         <video
           ref={videoRef}
           key={`${currentItem.id}:${currentVideoUrl}`}
-          src={currentVideoUrl}
           poster={currentPosterUrl || undefined}
           autoPlay={display.autoplay}
           muted={Boolean(display.autoplay || display.muted)}
           loop={display.loop && display.endTimeSec === null}
           playsInline
-          preload="metadata"
+          preload="auto"
           disablePictureInPicture
           className="absolute inset-0 h-full w-full transition-opacity ease-out"
           style={{
@@ -420,9 +430,12 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
             objectPosition,
             filter: filterStyle,
             opacity: videoReady ? 1 : 0,
-            transitionDuration: fadeDuration,
+            transitionDuration: videoReady ? fadeDuration : '0ms',
           }}
-        />
+        >
+          {webmFallbackUrl && <source src={webmFallbackUrl} type="video/webm" />}
+          <source src={currentVideoUrl} type={/\.webm($|\?)/i.test(currentVideoUrl) ? 'video/webm' : 'video/mp4'} />
+        </video>
       )}
 
       {/* Configurable Readability Scrim / Gradient Overlay */}

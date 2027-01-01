@@ -5,7 +5,7 @@
 //   - honeypot -> 400 spam rejected, no lead
 //   - duplicate -> 409 duplicate blocked
 //   - email failure (auth/connection) -> emailNotification.status='failed' + lead still saved
-const { spawn } = require('child_process');
+const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,6 +14,37 @@ const net = require('net');
 const PORT = Number(process.env.STAGING_PORT || 3991);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kk-enq-e2e-'));
+
+// On Windows `spawn(..., { shell: true })` returns the cmd.exe wrapper pid — killing only
+// that pid leaves the real `tsx -> node` server running on the port, which makes the next
+// E2E run hit "fetch failed" (the old server answers /api/health, then dies mid-test).
+// Kill the entire process tree instead.
+function killProcessTree(proc) {
+  if (!proc || proc.killed || !proc.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execSync(`taskkill /pid ${proc.pid} /T /F`, { stdio: 'ignore' });
+    } else {
+      proc.kill('SIGTERM');
+      setTimeout(() => { try { proc.kill('SIGKILL'); } catch { } }, 1000).unref?.();
+    }
+  } catch { }
+}
+
+// Refuse to start if another server is still listening on the test port — that would
+// make the test talk to a stale server instance instead of the one it just spawned.
+function assertPortIsFree(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', (err) => {
+      resolve({ free: false, code: err.code });
+    });
+    probe.once('listening', () => {
+      probe.close(() => resolve({ free: true }));
+    });
+    probe.listen(port, '127.0.0.1');
+  });
+}
 
 const results = [];
 function log(name, ok, detail = '') {
@@ -108,6 +139,17 @@ function startServer(extraEnv) {
 
 async function main() {
   const smtp = await startSmtpServer();
+
+  // Fail fast with an actionable message instead of letting a stale server on the port
+  // cause a mysterious "fetch failed" halfway through the run.
+  const portCheck = await assertPortIsFree(PORT);
+  if (!portCheck.free) {
+    log(`Test port ${PORT} is free (no stale server listening)`, false, `code=${portCheck.code} — stop the process using the port or set STAGING_PORT`);
+    await smtp.close();
+    return;
+  }
+  log(`Test port ${PORT} is free`, true);
+
   const serverProc = startServer({
     SMTP_HOST: '127.0.0.1',
     SMTP_PORT: String(smtp.port),
@@ -246,7 +288,7 @@ async function main() {
     console.error('E2E crashed:', err);
     log('E2E completed without crash', false, String(err));
   } finally {
-    try { serverProc.kill('SIGTERM'); } catch { }
+    killProcessTree(serverProc);
     await smtp.close();
   }
 }

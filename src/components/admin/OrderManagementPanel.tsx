@@ -732,6 +732,19 @@ export const OrderManagementPanel: React.FC<OrderManagementPanelProps> = ({
                         >
                           {ord.orderStatus}
                         </span>
+                        {ord.customerDeletedAt && (
+                          <div className="mt-1">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700"
+                              title={`Deleted by customer ${ord.customerDeletedBy || ''} on ${formatDateTime(ord.customerDeletedAt)}. Record, invoice and payments are preserved.`}
+                            >
+                              Deleted by customer
+                            </span>
+                            <div className="mt-0.5 text-[10px] text-slate-400">
+                              {formatDateTime(ord.customerDeletedAt)}
+                            </div>
+                          </div>
+                        )}
                         {ord.trackingNumber && (
                           <div className="text-[10px] text-slate-600 mt-1 font-mono">
                             {ord.trackingCourier ? `${ord.trackingCourier}: ` : ''}

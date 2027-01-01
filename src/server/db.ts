@@ -306,7 +306,7 @@ import {
 } from '../utils/recordManagement.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
 import { orderRealtimeHub } from './orderRealtime.ts';
-import { sendOrderStatusEmail, sendSmtpMail, resolveSmtpConfig } from './emailService.ts';
+import { sendOrderStatusEmail, sendSmtpMail, resolveSmtpConfig, resolveSmtpFromAddress } from './emailService.ts';
 import { UserProfileService } from './userProfileService.ts';
 import { ComplaintService } from './complaintService.ts';
 import { normalizeComplaintSettings } from '../utils/complaintRules.ts';
@@ -988,7 +988,9 @@ class PersistentDatabase {
         if (!cfg.configured) {
           return { sent: false, error: `SMTP not configured (${cfg.missing.join(', ') || 'unknown'})` };
         }
-        const res = await sendSmtpMail({ from: cfg.from, to, subject, text, html });
+        // Use the shared From resolver so complaint emails also satisfy the sender/login
+        // pinning that Titan and Gmail enforce (see resolveSmtpFromAddress).
+        const res = await sendSmtpMail({ from: resolveSmtpFromAddress(this.data.settings), to, subject, text, html });
         return res.sent ? { sent: true, messageId: res.messageId } : { sent: false, error: res.error };
       },
       attachmentsDir: path.join(DATA_DIR, 'uploads', 'complaints'),
@@ -17005,6 +17007,7 @@ class PersistentDatabase {
     const now = new Date().toISOString();
     order.hiddenForCustomerAt = now;
     order.updatedAt = now;
+    order.updatedBy = actorName;
     await this.addAuditLog(
       actorName,
       'customer',
@@ -17015,6 +17018,138 @@ class PersistentDatabase {
     );
     await this.persist();
     return { orderId: order.id, orderNumber: order.orderNumber, hiddenForCustomerAt: now };
+  }
+
+  /**
+   * Customer "Delete Order" — soft deletion of the customer's OWN order record.
+   *
+   * The order, its invoice, payment ledger entries and audit trail are NEVER hard-deleted:
+   *   • `customerDeletedAt` stamps the order as deleted by the customer;
+   *   • `hiddenForCustomerAt` hides it from the customer's own order list immediately;
+   *   • the record stays available to staff (Admin Orders list / reports / audit).
+   *
+   * Business rules (enforced here AND in the route):
+   *   • only the customer who owns the order can delete it (email match, case-insensitive);
+   *   • orders already shipped/dispatched, in transit, delivered or otherwise completed
+   *     (confirmed/processing/invoice generated) can NOT be deleted;
+   *   • an order with an active complaint can NOT be deleted until the complaint is closed.
+   */
+  public async deleteOrderForCustomer(
+    orderId: string,
+    customerEmail: string,
+    actorName = 'Customer'
+  ): Promise<{
+    orderId: string;
+    orderNumber: string;
+    deletedAt: string;
+    deletedBy: string;
+    method: 'soft_delete';
+  }> {
+    const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+      throw new Error('Access denied for this order.');
+    }
+    const blockReason = this.getCustomerOrderDeleteBlockReason(order);
+    if (blockReason) throw new Error(blockReason);
+
+    const now = new Date().toISOString();
+    order.customerDeletedAt = now;
+    order.customerDeletedBy = actorName;
+    order.hiddenForCustomerAt = order.hiddenForCustomerAt || now;
+    order.updatedAt = now;
+    order.updatedBy = actorName;
+    order.statusHistory = [
+      ...(order.statusHistory || []),
+      {
+        id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        status: order.orderStatus,
+        previousStatus: order.orderStatus,
+        updatedAt: now,
+        updatedBy: actorName,
+        note: 'Order deleted by customer (soft delete — record retained for finance & audit).',
+      },
+    ];
+    this.recordEntityHistory({
+      entityType: 'order',
+      entityId: order.id,
+      recordLabel: order.orderNumber,
+      action: 'deleted',
+      actorName,
+      actorRole: 'customer',
+      summary: `Customer deleted their order ${order.orderNumber} (soft delete — record preserved for staff).`,
+      changes: [{ field: 'customerDeletedAt', label: 'Deleted By Customer', before: '', after: now }],
+    });
+    await this.complaints.logDeletion({
+      entityType: 'order',
+      entityId: order.id,
+      recordLabel: order.orderNumber,
+      action: 'soft_delete',
+      actorId: '',
+      actorName,
+      actorRole: 'customer',
+      reason: 'Customer deleted order from Order History (soft delete — record preserved)',
+    });
+    await this.addAuditLog(
+      actorName,
+      'customer',
+      'ORDER_DELETED_BY_CUSTOMER',
+      'Order',
+      order.id,
+      `Customer deleted order ${order.orderNumber} (soft delete — record kept for staff, invoices and payments remain intact).`
+    );
+    await this.persist();
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      deletedAt: now,
+      deletedBy: actorName,
+      method: 'soft_delete',
+    };
+  }
+
+  /**
+   * Returns a customer-facing reason when this order can NOT be deleted by its owner,
+   * or null when deletion is allowed. Shared by the DB mutation and the API route.
+   */
+  public getCustomerOrderDeleteBlockReason(order: Order): string | null {
+    if (order.customerDeletedAt) {
+      return `Order ${order.orderNumber} has already been deleted from your order history.`;
+    }
+    const status = String(order.orderStatus || '');
+    const completedStatuses = ['Dispatched', 'Delivered', 'Completed'];
+    if (
+      completedStatuses.includes(status) ||
+      order.deliveryStatus === 'Dispatched' ||
+      order.deliveryStatus === 'In Transit' ||
+      order.deliveryStatus === 'Delivered' ||
+      order.deliveryStatus === 'Delivery Confirmed' ||
+      !!order.deliveredAt ||
+      !!order.dispatchedAt ||
+      !!order.challanId ||
+      !!order.trackingNumber
+    ) {
+      return `Order ${order.orderNumber} has already been shipped or completed and cannot be deleted. Please contact our support team for any changes.`;
+    }
+    // Orders that are confirmed / processing / invoiced are part of the financial record.
+    if (
+      ['Confirmed', 'Processing'].includes(status) ||
+      !!order.invoiceId ||
+      !!order.invoiceNumber ||
+      order.paymentStatus === 'Approved'
+    ) {
+      return `Order ${order.orderNumber} is already confirmed / invoiced and cannot be deleted. Please contact our support team to cancel it instead.`;
+    }
+    // An order with money in review (payment proof submitted) is under verification.
+    if (
+      status === 'Payment Submitted' ||
+      status === 'Payment Under Review' ||
+      order.paymentStatus === 'Submitted' ||
+      order.paymentStatus === 'Under Review'
+    ) {
+      return `Order ${order.orderNumber} has a payment under verification and cannot be deleted right now. You can delete it once verification is completed or rejected, or contact support.`;
+    }
+    return null;
   }
 
   public async restoreHiddenOrderForCustomer(
@@ -17028,6 +17163,8 @@ class PersistentDatabase {
       throw new Error('Access denied for this order.');
     }
     delete order.hiddenForCustomerAt;
+    delete order.customerDeletedAt;
+    delete order.customerDeletedBy;
     order.updatedAt = new Date().toISOString();
     await this.addAuditLog(
       actorName,

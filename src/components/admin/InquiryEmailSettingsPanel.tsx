@@ -475,6 +475,31 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                               ID: {log.messageId}
                             </div>
                           )}
+                          {!log.isTest && log.status === 'sent' && log.customerConfirmationStatus && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] text-slate-500">Customer copy:</span>
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  log.customerConfirmationStatus === 'sent'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : log.customerConfirmationStatus === 'failed'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {log.customerConfirmationStatus === 'sent'
+                                  ? 'Sent'
+                                  : log.customerConfirmationStatus === 'failed'
+                                  ? `Failed (${log.customerConfirmationErrorCode || 'unknown'})`
+                                  : 'Not attempted'}
+                              </span>
+                            </div>
+                          )}
+                          {!log.isTest && log.status !== 'sent' && log.customerConfirmationStatus === 'skipped' && (
+                            <div className="mt-1 text-[10px] text-slate-500">
+                              Customer copy: not sent (sales-desk email not delivered)
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-3 align-top text-right">
                           {!log.isTest && log.payloadSnapshot && log.status !== 'sent' ? (

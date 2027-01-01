@@ -224,7 +224,11 @@ export function resolveSmtpConfig(): SmtpConfig {
   const host = envValue('SMTP_HOST');
   const port = Number(envValue('SMTP_PORT') || 587) || 587;
   const user = envValue('SMTP_USER');
-  const pass = envValue('SMTP_PASS');
+  // Google displays App Passwords as "abcd efgh ijkl mnop" (with spaces). Nodemailer sends
+  // the value verbatim, so a copy/pasted spaced App Password always fails AUTH (535 5.7.8).
+  // Gmail App Passwords are always 16 letters; spaces are never part of the secret.
+  const isGmailHost = /(^|\.)gmail\.com$/i.test(host);
+  const pass = isGmailHost ? envValue('SMTP_PASS').replace(/\s+/g, '') : envValue('SMTP_PASS');
   const secureEnv = envValue('SMTP_SECURE').toLowerCase();
   const secure = secureEnv === 'true' ? true : secureEnv === 'false' ? false : port === 465;
   const allowNoAuth = envValue('SMTP_ALLOW_NO_AUTH').toLowerCase() === 'true';
@@ -299,12 +303,10 @@ export async function sendOrderStatusEmail(params: {
   }
 
   try {
-    const config = resolveSmtpConfig();
     // Reuse the shared transport (honours SMTP_SECURE / SMTP_PORT / auth flags)
     // and classify failures so callers see an actionable error code, not a raw message.
     const result = await sendSmtpMail({
-      from: config.from ||
-        (`KitchKraft Industries <${settings.email || config.user || 'kitchkraftindustries@gmail.com'}>`),
+      from: resolveSmtpFromAddress(settings),
       to: recipientEmail,
       subject,
       text: bodyText,
@@ -325,8 +327,7 @@ export async function sendOrderStatusEmail(params: {
     };
   } catch (err: any) {
     const config = resolveSmtpConfig();
-    const raw = String(err?.message || 'SMTP delivery failed.');
-    const safe = config.pass ? raw.split(config.pass).join('[redacted]') : raw;
+    const safe = sanitizeSmtpErrorText(String(err?.message || 'SMTP delivery failed.'), config.pass);
     return {
       ...baseRecord,
       deliveryStatus: 'Failed',
@@ -339,8 +340,22 @@ export function isInquiryEmailTransportConfigured(): boolean {
   return resolveSmtpConfig().configured;
 }
 
-function resolveSmtpFromAddress(settings?: WebsiteSettings): string {
+/**
+ * Resolves the From header used for every outbound email.
+ *
+ * Gmail and Titan (kitchkraft.in's mail host) reject a sender that is not the authenticated
+ * mailbox ("550 5.7.1 From address does not match the authenticated user" / "535"), so when
+ * SMTP_FROM points at a different address than SMTP_USER we pin the sender to the login
+ * mailbox. An operator-chosen SMTP_FROM on the SAME mailbox (different display name) is kept.
+ */
+export function resolveSmtpFromAddress(settings?: WebsiteSettings): string {
   const config = resolveSmtpConfig();
+  const loginAddress = extractEmailAddress(config.user);
+  const fromAddress = extractEmailAddress(config.from);
+  if (loginAddress && fromAddress && fromAddress !== loginAddress) {
+    const displayName = (config.from.split('<')[0] || '').trim() || settings?.companyName || 'KitchKraft Industries';
+    return `${displayName} <${loginAddress}>`;
+  }
   if (config.from) return config.from;
   const companyEmail = (settings?.email || config.user || 'kitchkraftindustries@gmail.com').trim();
   return `KitchKraft Industries <${companyEmail}>`;
@@ -384,7 +399,8 @@ export function getSmtpDiagnostics(): SmtpDiagnostics {
   if (config.configured && fromDomainMismatch) {
     warnings.push(
       `SMTP_FROM (${fromAddress}) is on a different domain than SMTP_USER (${userAddress}). ` +
-        'Most relays (Titan, Gmail) reject a sender that does not match the authenticated mailbox — set SMTP_FROM to the SMTP_USER address.'
+        `Most relays (Titan, Gmail) reject a sender that does not match the authenticated mailbox — outbound mail is pinned to ${userAddress}. ` +
+        'Update SMTP_FROM to the SMTP_USER address to clear this warning.'
     );
   }
   if (config.configured && config.pass.length < 8) {
@@ -392,6 +408,16 @@ export function getSmtpDiagnostics(): SmtpDiagnostics {
   }
   if (config.configured && /^(ABcd@#12|changeme|password)$/i.test(config.pass)) {
     warnings.push('SMTP_PASS equals the sample value from .env.example — it is not a real mailbox password.');
+  }
+  if (config.configured && /(^|\.)gmail\.com$/i.test(config.host)) {
+    // Gmail SMTP only accepts a 16-character Google App Password (2-Step Verification required)
+    // — never the regular Google account password.
+    if (config.pass.length !== 16) {
+      warnings.push(
+        'Gmail SMTP requires a 16-character Google App Password (Google Account → Security → 2-Step Verification → App passwords). ' +
+          (config.pass.length < 16 ? 'SMTP_PASS is shorter than 16 characters — it looks like the account password or a truncated value.' : 'SMTP_PASS is not 16 characters — it is probably not an App Password.')
+      );
+    }
   }
   return {
     configured: config.configured,
@@ -410,18 +436,23 @@ export function getSmtpDiagnostics(): SmtpDiagnostics {
 export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConnectionStatus {
   const config = resolveSmtpConfig();
   const fromAddress = resolveSmtpFromAddress(settings);
+  const diag = getSmtpDiagnostics();
 
   if (config.configured) {
     return {
       configured: true,
       provider: 'SMTP',
+      // Never expose the password — the address/mailbox that is actually used to authenticate.
       host: config.host,
       port: config.port,
+      secure: config.secure,
       fromAddress,
+      loginAddress: diag.user,
       statusLabel: 'Connected (SMTP Configured)',
       detail: `Server-side SMTP relay ready via ${config.host}:${config.port}. Emails are dispatched directly from the backend.`,
       missingEnv: [],
-    };
+      configWarnings: diag.warnings,
+    } as EmailConnectionStatus & { loginAddress?: string; configWarnings?: string[] };
   }
 
   return {
@@ -437,13 +468,19 @@ export function getEmailConnectionStatus(settings?: WebsiteSettings): EmailConne
 }
 
 function createRealSmtpTransporter() {
-  const config = resolveSmtpConfig();
-
+  const cfg = resolveSmtpConfig();
   return nodemailer.createTransport({
-    host: config.host,
-    port: config.port,
-    secure: config.secure,
-    ...(config.user && config.pass ? { auth: { user: config.user, pass: config.pass } } : {}),
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    ...(cfg.user && cfg.pass ? { auth: { user: cfg.user, pass: cfg.pass } } : {}),
+    // STARTTLS (port 587): ask for the TLS upgrade on the plaintext connection (the relay
+    // advertises STARTTLS, and nodemailer negotiates it via `tls`). Auth is only sent after
+    // the upgrade when the server offers it; relays that do not offer STARTTLS only get
+    // the credentials when the operator explicitly sets SMTP_ALLOW_NO_AUTH=true (dev relays).
+    ...(cfg.secure || cfg.allowNoAuth ? {} : { requireTLS: true }),
+    tls: { minVersion: 'TLSv1.2' as const },
+    ...(/(^|\.)gmail\.com$/i.test(cfg.host) ? { family: 4 as const } : {}),
     // Fail fast on a dead host/port instead of holding the enquiry request open indefinitely.
     connectionTimeout: 10000,
     greetingTimeout: 10000,
@@ -510,14 +547,16 @@ export async function sendSmtpMail(message: {
   }
 
   let lastError: any = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const info = await createRealSmtpTransporter().sendMail(message);
       return { sent: true, messageId: info.messageId, accepted: info.accepted };
     } catch (err: any) {
       lastError = err;
-      if (attempt < 2 && isTransientSmtpError(err)) {
-        await new Promise((res) => setTimeout(res, 400));
+      // Transient network / relay errors are retried with a short, growing back-off
+      // (0.5s, then 1.5s). Auth, configuration and rejected-recipient errors are never retried.
+      if (attempt < 3 && isTransientSmtpError(err)) {
+        await new Promise((res) => setTimeout(res, attempt === 1 ? 500 : 1500));
         continue;
       }
       break;
@@ -525,10 +564,31 @@ export async function sendSmtpMail(message: {
   }
 
   const errorCode = classifySmtpError(lastError);
-  const raw = String(lastError?.message || 'SMTP provider rejected or failed to deliver the email.');
-  // Never include the SMTP password in error strings.
-  const safe = config.pass ? raw.split(config.pass).join('[redacted]') : raw;
-  return { sent: false, errorCode, error: safe };
+  // Never include the SMTP password (or its spaced Gmail App Password form) in error strings.
+  const raw = sanitizeSmtpErrorText(
+    String(lastError?.message || 'SMTP provider rejected or failed to deliver the email.'),
+    config.pass
+  );
+  return { sent: false, errorCode, error: raw };
+}
+
+/**
+ * Removes the SMTP password from any error/diagnostic text before it is logged or stored.
+ * Covers the raw value (typed spaces) and the space-stripped Gmail App Password form.
+ */
+export function sanitizeSmtpErrorText(text: string, pass?: string): string {
+  let safe = String(text || '');
+  const secret = String(pass || '').trim();
+  if (!secret) return safe;
+  const compact = secret.replace(/\s+/g, '');
+  if (compact) safe = safe.split(compact).join('[redacted]');
+  safe = safe.split(secret).join('[redacted]');
+  if (compact.length === 16) {
+    // Gmail displays App Passwords grouped as 4×4 — redact the grouped form too.
+    const grouped = compact.match(/.{1,4}/g)?.join(' ');
+    if (grouped) safe = safe.split(grouped).join('[redacted]');
+  }
+  return safe;
 }
 
 export async function sendCustomerPasswordResetEmail(params: {

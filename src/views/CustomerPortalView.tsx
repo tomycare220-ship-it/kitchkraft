@@ -204,6 +204,11 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [openActionOrderId, setOpenActionOrderId] = useState<string | null>(null);
 
+  // Customer order deletion (soft delete with confirmation popup)
+  const [orderDeleteTarget, setOrderDeleteTarget] = useState<Order | null>(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
+  const [orderDeleteError, setOrderDeleteError] = useState<string | null>(null);
+
   // Invoice & Quotation preview modals
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
@@ -478,6 +483,82 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
       setIsInvoiceModalOpen(true);
     } else {
       showBanner(`Invoice #${invoiceNumber} is currently being finalized by our accounts team.`, 'info');
+    }
+  };
+
+  // Returns the server-side block reason for deleting an order (or null when allowed).
+  // This mirrors the server rule so the customer gets an immediate explanation;
+  // the server re-validates every request and is the authority.
+  const getOrderDeleteBlockMessage = (ord: Order): string | null => {
+    const status = String(ord.orderStatus || '');
+    if (
+      ['Dispatched', 'Delivered', 'Completed'].includes(status) ||
+      ord.deliveryStatus === 'Dispatched' ||
+      ord.deliveryStatus === 'In Transit' ||
+      ord.deliveryStatus === 'Delivered' ||
+      ord.deliveryStatus === 'Delivery Confirmed' ||
+      !!ord.deliveredAt ||
+      !!ord.dispatchedAt ||
+      !!ord.trackingNumber ||
+      !!ord.challanId
+    ) {
+      return `Order ${ord.orderNumber} has already been shipped or completed and cannot be deleted. Please contact our support team for any changes.`;
+    }
+    if (
+      ['Confirmed', 'Processing'].includes(status) ||
+      !!ord.invoiceId ||
+      !!ord.invoiceNumber ||
+      ord.paymentStatus === 'Approved'
+    ) {
+      return `Order ${ord.orderNumber} is already confirmed / invoiced and cannot be deleted. Please contact our support team to cancel it instead.`;
+    }
+    if (
+      status === 'Payment Submitted' ||
+      status === 'Payment Under Review' ||
+      ord.paymentStatus === 'Submitted' ||
+      ord.paymentStatus === 'Under Review'
+    ) {
+      return `Order ${ord.orderNumber} has a payment under verification and cannot be deleted right now. You can delete it once verification is completed or rejected, or contact support.`;
+    }
+    const activeComplaint = (complaintSnapshots[ord.id]?.complaints || []).some(
+      (c: any) => !['resolved', 'rejected', 'closed'].includes(String(c.status || '').toLowerCase())
+    );
+    if (activeComplaint) {
+      return 'This order has an active complaint. Evidence must be preserved until the complaint is resolved or closed.';
+    }
+    return null;
+  };
+
+  const requestDeleteOrder = (ord: Order) => {
+    setOpenActionOrderId(null);
+    const blocked = getOrderDeleteBlockMessage(ord);
+    if (blocked) {
+      showBanner(blocked, 'error');
+      return;
+    }
+    setOrderDeleteError(null);
+    setOrderDeleteTarget(ord);
+  };
+
+  const confirmDeleteOrder = async () => {
+    if (!orderDeleteTarget) return;
+    setIsDeletingOrder(true);
+    setOrderDeleteError(null);
+    try {
+      await api.deleteCustomerOrder(orderDeleteTarget.id);
+      setOrders((prev) => prev.filter((o) => o.id !== orderDeleteTarget.id && o.orderNumber !== orderDeleteTarget.orderNumber));
+      showBanner(`Order ${orderDeleteTarget.orderNumber} has been deleted from your order history.`, 'success');
+      setOrderDeleteTarget(null);
+    } catch (err: any) {
+      const message = err?.message || 'Could not delete the order. Please try again.';
+      setOrderDeleteError(message);
+      // If the server blocked it (order no longer deletable), refresh the list so the
+      // customer sees the current status instead of a stale row.
+      if (err?.status === 409) {
+        void loadAccountData();
+      }
+    } finally {
+      setIsDeletingOrder(false);
     }
   };
 
@@ -1122,6 +1203,16 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                                         <Package className="w-3.5 h-3.5" />
                                         <span>Track Shipment</span>
                                       </button>
+                                      <div className="my-1 border-t border-slate-100" />
+                                      <button
+                                        type="button"
+                                        onClick={() => requestDeleteOrder(ord)}
+                                        data-testid={`delete-order-${ord.orderNumber}`}
+                                        className="w-full px-3 py-1.5 text-rose-600 hover:bg-rose-50 hover:text-rose-700 flex items-center gap-2 font-semibold transition-colors"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>Delete Order</span>
+                                      </button>
                                     </div>
                                   )}
                                 </div>
@@ -1131,6 +1222,80 @@ export const CustomerPortalView: React.FC<CustomerPortalViewProps> = ({
                         })}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {/* Customer order deletion confirmation popup */}
+                {orderDeleteTarget && (
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="delete-order-dialog-title"
+                    data-testid="delete-order-confirm-dialog"
+                  >
+                    <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl animate-[fadeIn_.15s_ease-out]">
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                          <Trash2 className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 id="delete-order-dialog-title" className="text-sm font-bold text-slate-900">
+                            Delete Order?
+                          </h3>
+                          <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                            Are you sure you want to delete this order?
+                          </p>
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            Order{' '}
+                            <strong className="font-mono text-slate-700">{orderDeleteTarget.orderNumber}</strong>{' '}
+                            of ₹{orderDeleteTarget.netPayable.toLocaleString('en-IN')} will be removed from your order
+                            history. This action cannot be undone.
+                          </p>
+                        </div>
+                      </div>
+
+                      {orderDeleteError && (
+                        <div
+                          className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+                          role="alert"
+                        >
+                          {orderDeleteError}
+                        </div>
+                      )}
+
+                      <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <button
+                          type="button"
+                          disabled={isDeletingOrder}
+                          onClick={() => {
+                            setOrderDeleteTarget(null);
+                            setOrderDeleteError(null);
+                          }}
+                          className="w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeletingOrder}
+                          onClick={confirmDeleteOrder}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                        >
+                          {isDeletingOrder ? (
+                            <>
+                              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                              Deleting...
+                            </>
+                          ) : (
+                            <>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Yes, Delete Order
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>

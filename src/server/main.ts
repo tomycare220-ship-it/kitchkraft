@@ -44,7 +44,9 @@ import {
   getEmailConnectionStatus,
   getSmtpDiagnostics,
   isInquiryEmailTransportConfigured,
+  isRetryableSmtpErrorCode,
   resolveSmtpConfig,
+  sanitizeSmtpErrorText,
   sendCustomerPasswordResetEmail,
   sendInquiryCustomerConfirmationEmail,
   sendInquiryNotificationEmail,
@@ -1204,6 +1206,9 @@ app.get('/api/inquiries/email-status', (_req, res) => {
           attempts: lastLog.attempts,
           lastAttemptAt: lastLog.lastAttemptAt,
           error: lastLog.error || null,
+          // Customer confirmation copy outcome (sent only after the sales-desk email is accepted).
+          customerConfirmationStatus: lastLog.customerConfirmationStatus || null,
+          customerConfirmationErrorCode: lastLog.customerConfirmationErrorCode || null,
         }
       : null,
   });
@@ -3581,8 +3586,17 @@ app.post('/api/orders/:id/cancel', requirePermission('orders.manage'), async (re
   }
 });
 
-// Customer: "Delete order" from their own Order History — soft hide only (the record,
-// invoice and payment data stay intact for staff/audit). Owner-only.
+// Customer: "Delete order" from their own Order History.
+// Soft deletion only: the record, invoice and payment data stay intact for staff/audit
+// and the order is simply hidden from the customer's own order list. Owner-only.
+//
+// Rules (validated server-side, never trusted from the client):
+//   • authenticated customer and the order's owner (email match) are required;
+//   • orders already shipped/dispatched, in transit, delivered, completed, confirmed,
+//     processing, invoiced, paid or under payment verification can NOT be deleted —
+//     the API answers 409 with a clear message and the UI shows it;
+//   • an order with an active complaint can NOT be deleted (evidence must be kept);
+//   • the customer-deletion permission toggles must be enabled by the admin.
 app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res) => {
   try {
     const session = (req as any).authSession;
@@ -3591,9 +3605,13 @@ app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res
       res.status(400).json({ error: 'Use the admin order deletion for staff accounts.' });
       return;
     }
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Only the customer who placed the order can delete it.' });
+      return;
+    }
     const cmpSettings = db.complaints.getSettings();
     if (!cmpSettings.customerDeletionPermissions.allowCustomerHideOrders || !cmpSettings.deletionPermissions.allowCustomerHide) {
-      res.status(403).json({ error: 'Archiving orders from your Order History is currently disabled by the administrator.' });
+      res.status(403).json({ error: 'Deleting orders from your Order History is currently disabled by the administrator.' });
       return;
     }
     const targetOrder = db.getOrderById(req.params.id);
@@ -3601,8 +3619,15 @@ app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    // Ownership check: a customer can never delete another customer's order.
     if (String(targetOrder.customer?.email || '').toLowerCase() !== String(session.email || '').toLowerCase()) {
-      res.status(403).json({ error: 'Access denied for this order.' });
+      res.status(403).json({ error: 'Access denied. You can only delete your own orders.' });
+      return;
+    }
+    // Business rule: shipped / completed / confirmed / invoiced orders cannot be deleted.
+    const blockReason = db.getCustomerOrderDeleteBlockReason(targetOrder);
+    if (blockReason) {
+      res.status(409).json({ error: blockReason, blocked: true, orderStatus: targetOrder.orderStatus });
       return;
     }
     // Customers cannot remove an order from history while an active complaint is open on it.
@@ -3615,24 +3640,22 @@ app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res
       });
       return;
     }
-    const result = await db.hideOrderForCustomer(
+    const result = await db.deleteOrderForCustomer(
       req.params.id,
       String(session.email || ''),
       session.name || 'Customer'
     );
-    await db.complaints.logDeletion({
-      entityType: 'order',
-      entityId: result.orderId,
-      recordLabel: result.orderNumber,
-      action: 'hide',
-      actorId: String(session.userId || session.id || ''),
+    orderRealtimeHub.broadcast({
+      type: 'order:hidden_for_customer' as any,
+      order: { ...targetOrder },
+      customerEmail: String(session.email || '').toLowerCase(),
       actorName: session.name || 'Customer',
-      actorRole: 'customer',
-      reason: 'Customer archived order from Order History (soft hide — record preserved)',
-    });
+      timestamp: new Date().toISOString(),
+    } as any);
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Could not remove the order.' });
+    const message = err?.message || 'Could not delete the order.';
+    res.status(400).json({ error: message });
   }
 });
 
@@ -5448,11 +5471,37 @@ function scheduleInquiryEmailAutoRetry(
       }));
       if (result.sent) {
         console.info('[InquiryEmail] Auto-retry delivered enquiry email log=' + logId + ' messageId=' + result.messageId);
+        // The sales-desk copy is now delivered — send the customer confirmation copy if it
+        // was never sent (tracked separately, so a customer bounce never affects the log).
+        const currentLog = db.getInquiryEmailLogById(logId);
+        if (currentLog && currentLog.customerConfirmationStatus !== 'sent' && payload?.email) {
+          try {
+            const confirmation = await sendInquiryCustomerConfirmationEmail({ inquiry: payload, settings: websiteSettings });
+            await db.updateInquiryEmailLog(logId, (prev) => ({
+              ...prev,
+              customerConfirmationStatus: confirmation.sent ? 'sent' : 'failed',
+              customerConfirmationErrorCode: confirmation.sent ? undefined : confirmation.errorCode,
+            }));
+          } catch {
+            await db.updateInquiryEmailLog(logId, (prev) => ({
+              ...prev,
+              customerConfirmationStatus: 'failed',
+              customerConfirmationErrorCode: 'smtp_dispatch_exception',
+            }));
+          }
+        }
       } else {
-        console.warn('[InquiryEmail] Auto-retry attempt ' + (attemptIndex + 1) + ' failed log=' + logId + ': ' + (result.error || '').slice(0, 160));
+        console.warn(
+          '[InquiryEmail] Auto-retry attempt ' +
+            (attemptIndex + 1) +
+            ' failed log=' +
+            logId +
+            ': ' +
+            sanitizeSmtpErrorText(String(result.error || ''), resolveSmtpConfig().pass).slice(0, 160)
+        );
         // Only schedule another automatic attempt for TRANSIENT failures (never for an
         // invalid recipient, auth failure or misconfiguration — those need operator action).
-        if (result.retryable !== false) {
+        if (isRetryableSmtpErrorCode(result.errorCode)) {
           scheduleInquiryEmailAutoRetry(logId, payload, recipientEmail, websiteSettings, attemptIndex + 1);
         }
       }
@@ -5557,13 +5606,16 @@ async function dispatchInquiryNotificationEmail(params: {
       sentAt: sendResult.sent ? nowIso : undefined,
       triggeredBy: params.sourceLabel || 'Automatic (Website Inquiry)',
       payloadSnapshot: params.snapshot,
+      // Customer confirmation copy is tracked separately on the same log row so the
+      // admin dashboard and the public email-status probe show its real outcome.
+      customerConfirmationStatus: 'skipped',
     });
     const meta: InquiryEmailMeta = {
       status: logRecord.status,
       logId: logRecord.id,
       errorCode: sendResult.sent ? undefined : (sendResult.errorCode || 'smtp_send_failed'),
       errorMessage: sendResult.sent ? undefined : (sendResult.error || 'Email delivery failed.'),
-      retryable: sendResult.sent ? undefined : sendResult.retryable !== false,
+      retryable: sendResult.sent ? undefined : isRetryableSmtpErrorCode(sendResult.errorCode),
       recipientEmail: sendResult.recipientEmail || recipientEmail,
     };
     if (!sendResult.sent) {
@@ -5580,16 +5632,21 @@ async function dispatchInquiryNotificationEmail(params: {
           ':' +
           diag.port +
           ' | relay=' +
-          (sendResult.error || 'unknown error').slice(0, 220) +
+          sanitizeSmtpErrorText(String(sendResult.error || 'unknown error'), resolveSmtpConfig().pass).slice(0, 220) +
           (diag.warnings.length ? ' | warnings=' + diag.warnings.join(' ; ') : '')
       );
-      if (
+      // Only transient failures are scheduled for an automatic retry (network/timeout).
+      // Auth/config/recipient errors need an operator action and are never retried.
+      const isTransientFailure =
         isInquiryEmailTransportConfigured() &&
         sendResult.provider !== 'SMTP (Not Configured)' &&
-        sendResult.retryable !== false
-      ) {
+        isRetryableSmtpErrorCode(sendResult.errorCode);
+      if (isTransientFailure) {
         scheduleInquiryEmailAutoRetry(logRecord.id, params.snapshot, recipientEmail, websiteSettings);
         meta.retryScheduled = true;
+        meta.retryable = true;
+      } else {
+        meta.retryable = false;
       }
     }
 
@@ -5597,6 +5654,11 @@ async function dispatchInquiryNotificationEmail(params: {
     // tracked separately so a customer-side bounce never masks the admin delivery.
     let customerConfirmation: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string } = {
       status: 'skipped',
+      errorCode: !isInquiryEmailTransportConfigured()
+        ? 'smtp_not_configured'
+        : !sendResult.sent
+        ? sendResult.errorCode || 'sales_desk_email_failed'
+        : undefined,
     };
     if (sendResult.sent && params.snapshot.email) {
       try {
@@ -5615,22 +5677,34 @@ async function dispatchInquiryNotificationEmail(params: {
               ' | code=' +
               (confirmation.errorCode || 'smtp_send_failed') +
               ' | ' +
-              (confirmation.error || '').slice(0, 180)
+              sanitizeSmtpErrorText(String(confirmation.error || ''), resolveSmtpConfig().pass).slice(0, 180)
           );
         }
       } catch (confErr: any) {
         customerConfirmation = { status: 'failed', errorCode: 'smtp_dispatch_exception' };
-        console.error('[InquiryEmail] Customer confirmation crashed:', confErr?.message || confErr);
+        console.error(
+          '[InquiryEmail] Customer confirmation crashed:',
+          sanitizeSmtpErrorText(String(confErr?.message || confErr), resolveSmtpConfig().pass)
+        );
       }
     }
     meta.customerConfirmation = customerConfirmation;
+    // Persist the customer-copy outcome on the log row so the admin dashboard shows it.
+    await db.updateInquiryEmailLog(logRecord.id, (prev) => ({
+      ...prev,
+      customerConfirmationStatus: customerConfirmation.status,
+      customerConfirmationErrorCode: customerConfirmation.errorCode,
+    }));
     return meta;
   } catch (notifyErr: any) {
-    console.error('[InquiryEmail] Unexpected error while dispatching notification:', notifyErr?.message || notifyErr);
+    console.error(
+      '[InquiryEmail] Unexpected error while dispatching notification:',
+      sanitizeSmtpErrorText(String(notifyErr?.message || notifyErr), resolveSmtpConfig().pass)
+    );
     return {
       status: 'failed',
       errorCode: 'smtp_dispatch_exception',
-      errorMessage: notifyErr?.message || 'Unexpected email dispatch error.',
+      errorMessage: 'Unexpected email dispatch error.',
       retryable: false,
     };
   }
@@ -5749,14 +5823,17 @@ app.post('/api/inquiries', publicFormRateLimiter, async (req, res) => {
       },
     });
 
-    // Customer-facing message states BOTH outcomes clearly and separately.
+    // Customer-facing message states BOTH outcomes clearly and separately — it never claims
+    // an email was sent unless the SMTP relay actually accepted the message.
+    const customerConfirmSent = emailNotificationMeta.customerConfirmation?.status === 'sent';
     const emailNote =
       emailNotificationMeta.status === 'sent'
-        ? 'An email notification has been sent to the KitchKraft sales team.'
+        ? 'An email notification has been sent to the KitchKraft sales team.' +
+          (customerConfirmSent ? ' A confirmation copy has also been emailed to you.' : '')
         : emailNotificationMeta.status === 'disabled'
         ? 'Automatic email notification is currently turned off, but your enquiry is visible to our sales team.'
         : 'Your enquiry is saved and visible to our sales team. The automatic email notification could not be delivered right now' +
-          (emailNotificationMeta.retryable ? ' — a retry has been scheduled automatically.' : '.');
+          (emailNotificationMeta.retryScheduled ? ' — a retry has been scheduled automatically.' : '.');
 
     res.json({
       success: true,
@@ -5876,7 +5953,7 @@ app.post('/api/admin/contact-inquiry-email/test', requireAdminAuth, async (req, 
         success: false,
         error: sendResult.error || 'Email provider failed to send test email.',
         errorCode: sendResult.errorCode || 'smtp_send_failed',
-        retryable: sendResult.retryable !== false,
+        retryable: isRetryableSmtpErrorCode(sendResult.errorCode),
         log,
         connectionStatus,
       });
@@ -5922,11 +5999,43 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
     }
 
     const websiteSettings = db.getSettings();
+    // Duplicate-email guard: if the sales-desk copy was already accepted by the relay, a
+    // second Retry click must not send it again — report the existing receipt instead.
+    if (existingLog.status === 'sent') {
+      res.json({
+        success: true,
+        alreadySent: true,
+        message: `This enquiry notification was already accepted by the email provider (${existingLog.sentAt || existingLog.lastAttemptAt}). No duplicate email was sent.`,
+        messageId: existingLog.messageId,
+        log: existingLog,
+        connectionStatus: getEmailConnectionStatus(websiteSettings),
+      });
+      return;
+    }
     const sendResult = await sendInquiryNotificationEmail({
       inquiry: existingLog.payloadSnapshot,
       recipientEmail: emailCheck.normalized,
       settings: websiteSettings,
     });
+
+    // On success, also send the customer confirmation copy (tracked on the same log row).
+    let confirmationOutcome: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string } = {
+      status: 'skipped',
+    };
+    if (sendResult.sent && existingLog.payloadSnapshot.email) {
+      try {
+        const confirmation = await sendInquiryCustomerConfirmationEmail({
+          inquiry: existingLog.payloadSnapshot,
+          settings: websiteSettings,
+        });
+        confirmationOutcome = {
+          status: confirmation.sent ? 'sent' : 'failed',
+          errorCode: confirmation.sent ? undefined : confirmation.errorCode,
+        };
+      } catch {
+        confirmationOutcome = { status: 'failed', errorCode: 'smtp_dispatch_exception' };
+      }
+    }
 
     const nowIso = new Date().toISOString();
     const updatedLog = await db.updateInquiryEmailLog(existingLog.id, (prev) => ({
@@ -5940,6 +6049,12 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
       lastAttemptAt: nowIso,
       sentAt: sendResult.sent ? nowIso : prev.sentAt,
       triggeredBy: `Retry by ${actorName}`,
+      customerConfirmationStatus: sendResult.sent
+        ? confirmationOutcome.status
+        : prev.customerConfirmationStatus,
+      customerConfirmationErrorCode: sendResult.sent
+        ? confirmationOutcome.errorCode
+        : prev.customerConfirmationErrorCode,
     }));
 
     const connectionStatus = getEmailConnectionStatus(websiteSettings);
@@ -5948,7 +6063,7 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
         success: false,
         error: sendResult.error || 'Retry failed — email provider did not accept message.',
         errorCode: sendResult.errorCode || 'smtp_send_failed',
-        retryable: sendResult.retryable !== false,
+        retryable: isRetryableSmtpErrorCode(sendResult.errorCode),
         log: updatedLog,
         connectionStatus,
       });
@@ -9234,8 +9349,18 @@ app.get('/api/uploads/cinematic-videos/:filename', (req, res) => {
   const fileSize = stat.size;
   res.setHeader('Content-Type', contentType);
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
+  // Cinematic hero videos are content-hashed by their unique filename, so they can be
+  // cached aggressively: 30 days for browsers, 7 days for shared/CDN caches. Repeat
+  // visits and mobile page loads then start playback from cache instantly.
+  res.setHeader('Cache-Control', 'public, max-age=2592000, s-maxage=604800, stale-while-revalidate=86400');
+  res.setHeader('ETag', `"${Math.round(stat.mtimeMs).toString(16)}-${fileSize.toString(16)}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  const ifNoneMatch = req.headers['if-none-match'];
+  if (ifNoneMatch && ifNoneMatch.replace(/^W\//, '') === res.getHeader('ETag')) {
+    res.status(304).end();
+    return;
+  }
 
   const rangeHeader = req.headers.range;
   if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
