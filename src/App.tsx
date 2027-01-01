@@ -46,6 +46,7 @@ import { initialCustomFabricationProducts } from './data/initialCustomFabricatio
 import { useGlobal3DTilt } from './hooks/useGlobal3DTilt';
 import { useSmoothScrollPerformance } from './hooks/useSmoothScrollPerformance';
 import { useOrderRealtime } from './hooks/useOrderRealtime';
+import { HomeView } from './views/HomeView';
 
 const PageLoader = () => (
   <div
@@ -71,28 +72,6 @@ const PageLoader = () => (
   </div>
 );
 
-/**
- * First-paint placeholder rendered synchronously while the lazy HomeView chunk downloads.
- * Avoids a blank screen on slow mobile connections.
- */
-const HomeViewSkeleton = () => (
-  <div className="w-full" aria-hidden="true">
-    <div className="relative h-[46vh] min-h-[260px] w-full bg-gradient-to-br from-[#0B2D5C] via-[#123A6B] to-[#07834B]">
-      <div className="absolute inset-x-0 bottom-0 p-6 sm:p-10 max-w-7xl mx-auto space-y-3">
-        <div className="h-4 w-40 rounded bg-white/20 animate-pulse" />
-        <div className="h-8 sm:h-10 w-3/4 max-w-2xl rounded-lg bg-white/20 animate-pulse" />
-        <div className="h-4 w-1/2 max-w-md rounded bg-white/15 animate-pulse" />
-      </div>
-    </div>
-    <div className="max-w-7xl mx-auto px-4 py-8 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-      {Array.from({ length: 10 }).map((_, i) => (
-        <div key={i} className="h-24 rounded-2xl bg-slate-100 animate-pulse" />
-      ))}
-    </div>
-  </div>
-);
-
-const HomeView = lazy(() => import('./views/HomeView').then((m) => ({ default: m.HomeView })));
 const CatalogView = lazy(() => import('./views/CatalogView').then((m) => ({ default: m.CatalogView })));
 const CheckoutView = lazy(() => import('./views/CheckoutView').then((m) => ({ default: m.CheckoutView })));
 const PaymentView = lazy(() => import('./views/PaymentView').then((m) => ({ default: m.PaymentView })));
@@ -153,11 +132,50 @@ function extractVerifyTokenFromLocation(): string | null {
 export default function App() {
   useGlobal3DTilt();
   useSmoothScrollPerformance();
+  const [showCinematicIntro, setShowCinematicIntro] = useState(() =>
+    document.documentElement.classList.contains('kk-intro-active')
+  );
+  const [homeViewReady, setHomeViewReady] = useState(false);
+  const handleHomeViewReady = useCallback(() => setHomeViewReady(true), []);
   const [activeView, setActiveView] = useState<string>('home');
   const [viewParams, setViewParams] = useState<any>({});
   const [invoiceVerifyToken, setInvoiceVerifyToken] = useState<string | null>(() =>
     extractVerifyTokenFromLocation()
   );
+
+  useEffect(() => {
+    if (!showCinematicIntro || !homeViewReady) return;
+
+    const intro = document.getElementById('kk-cinematic-intro');
+    if (!intro) {
+      document.documentElement.classList.remove('kk-intro-active');
+      setShowCinematicIntro(false);
+      return;
+    }
+
+    const appRoot = document.getElementById('root');
+    appRoot?.setAttribute('inert', '');
+
+    const startedAt = Number(document.documentElement.dataset.kkIntroStartedAt);
+    const remainingRevealTime = Number.isFinite(startedAt)
+      ? Math.max(0, 1650 - (performance.now() - startedAt))
+      : 0;
+    let removeTimer: number | undefined;
+    const exitTimer = window.setTimeout(() => {
+      intro.classList.add('is-exiting');
+      removeTimer = window.setTimeout(() => {
+        intro.remove();
+        document.documentElement.classList.remove('kk-intro-active');
+        appRoot?.removeAttribute('inert');
+        setShowCinematicIntro(false);
+      }, 330);
+    }, remainingRevealTime);
+
+    return () => {
+      window.clearTimeout(exitTimer);
+      if (removeTimer !== undefined) window.clearTimeout(removeTimer);
+    };
+  }, [showCinematicIntro, homeViewReady]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1429,7 +1447,13 @@ export default function App() {
   }
 
   return (
-    <Suspense fallback={activeView === 'home' ? <HomeViewSkeleton /> : <PageLoader />}>
+    <Suspense
+      fallback={
+        activeView === 'home'
+          ? null
+          : <PageLoader />
+      }
+    >
     <ThemeProvider settings={settings.digitalHeader}>
     <HeadingAnimationProvider settings={publishedWebsiteBundle?.globalSettings?.headingAnimation}>
     <BrandLogoProvider logoUrl={settings.logoUrl} companyName={settings.companyName}>
@@ -1505,6 +1529,7 @@ export default function App() {
         <div key={activeView} className="kk-view-enter">
         {activeView === 'home' && (
           <HomeView
+            onReady={handleHomeViewReady}
             categories={categories}
             products={products}
             catalogLoaded={catalogLoaded}
