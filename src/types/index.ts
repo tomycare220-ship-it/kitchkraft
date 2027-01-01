@@ -1390,6 +1390,7 @@ export interface InquiryEmailDeliveryLog {
   status: InquiryEmailDeliveryStatus;
   provider: string;
   messageId?: string;
+  errorCode?: string;
   error?: string;
   attempts: number;
   isTest?: boolean;
@@ -1399,8 +1400,11 @@ export interface InquiryEmailDeliveryLog {
   triggeredBy?: string;
   payloadSnapshot?: InquiryEmailPayloadSnapshot;
   /** Outcome of the courtesy confirmation copy sent to the customer after the sales-desk email is accepted. */
-  customerConfirmationStatus?: 'sent' | 'failed' | 'skipped';
+  customerConfirmationStatus?: 'pending' | 'sent' | 'failed' | 'skipped';
   customerConfirmationErrorCode?: string;
+  customerConfirmationMessageId?: string;
+  customerConfirmationAttempts?: number;
+  customerConfirmationLastAttemptAt?: string;
 }
 
 export interface EmailConnectionStatus {

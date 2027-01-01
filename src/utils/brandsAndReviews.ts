@@ -12,7 +12,8 @@ export const DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS: TrustedBrandsDisplaySettin
   autoplayIntervalMs: 3200,
 };
 
-export const TRUSTED_BRAND_LOGO_ALLOWED_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg'];
+export const TRUSTED_BRAND_LOGO_ALLOWED_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'];
+export const TRUSTED_BRAND_LOGO_MAX_BYTES = 3 * 1024 * 1024;
 
 export function sanitizeTrustedBrandsDisplaySettings(
   input?: Partial<TrustedBrandsDisplaySettings> | null,
@@ -41,26 +42,95 @@ export function sanitizeTrustedBrandsDisplaySettings(
  * javascript: URLs. Returns '' when the file is not a safe SVG (so the caller can reject it).
  */
 export function sanitizeSvgMarkup(raw: string): string {
-  let svg = String(raw || '').trim();
+  let svg = String(raw || '').replace(/^\uFEFF/, '').trim();
   if (!svg) return '';
-  // Strip the XML declaration / doctype BEFORE the root check so legitimate
-  // files that start with <?xml ...?> or <!DOCTYPE svg ...> are not rejected.
+  if (/<!DOCTYPE|<!ENTITY/i.test(svg)) return '';
+  svg = svg.replace(/<\?[\s\S]*?\?>/g, '').replace(/<!--[\s\S]*?-->/g, '').trim();
+  if (!/^<svg(?:\s|>)/i.test(svg) || !/<\/svg\s*>$/i.test(svg)) return '';
   svg = svg
-    .replace(/<\?xml[\s\S]*?\?>/gi, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .trim();
-  if (!/^<svg[\s>]/i.test(svg) && !/<svg[\s>]/i.test(svg)) return '';
-  // Strip dangerous blocks entirely
-  svg = svg
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '');
-  // Remove event handler attributes & javascript: hrefs
-  svg = svg.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  svg = svg.replace(/(href|xlink:href)\s*=\s*("|')\s*javascript:[^"']*(\2)/gi, '$1="#"');
-  // Block external references (including embedded external image URLs)
-  svg = svg.replace(/\s(src|href|xlink:href)\s*=\s*("|')\s*https?:\/\/[^"']*(\2)/gi, '');
+    .replace(
+      /<(script|foreignObject|iframe|object|embed|audio|video|style|animate|animateTransform|animateMotion|set)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      ''
+    )
+    .replace(/<(script|foreignObject|iframe|object|embed|audio|video|style|animate|animateTransform|animateMotion|set)\b[^>]*\/\s*>/gi, '')
+    .replace(/\s+on[a-z][\w:.-]*\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+src\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s+(xlink:)?href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,
+      (attribute) => {
+        const value = attribute.slice(attribute.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
+        return /^#[\w:.-]+$/.test(value) ? attribute : '';
+      }
+    )
+    .replace(/url\(([^)]*)\)/gi, (match, target: string) => {
+      const reference = target.trim().replace(/^["']|["']$/g, '').trim();
+      return reference.startsWith('#') ? match : 'none';
+    })
+    .replace(
+      /\s+style\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,
+      (attribute) => {
+        const value = attribute.slice(attribute.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
+        return /@import|expression\s*\(|javascript:|data:|behavior\s*:|-moz-binding|[\\&]/i.test(value)
+          ? ''
+          : attribute;
+      }
+    );
+  if (/<\/?(script|foreignObject|iframe|object|embed|audio|video|style|animate|animateTransform|animateMotion|set)\b|\son[a-z][\w:.-]*\s*=/i.test(svg)) {
+    return '';
+  }
   return svg;
+}
+
+export function validateBrandLogoFile(
+  fileName: string,
+  bytes: Uint8Array
+): { extension: string; data: Uint8Array } {
+  const name = String(fileName || '').split(/[\\/]/).pop() || '';
+  const extension = name.slice(name.lastIndexOf('.')).toLowerCase();
+  if (!TRUSTED_BRAND_LOGO_ALLOWED_EXTS.includes(extension)) {
+    throw new Error(`Unsupported file type "${extension || 'unknown'}". Allowed: ${TRUSTED_BRAND_LOGO_ALLOWED_EXTS.join(', ')}.`);
+  }
+  if (!bytes.length) throw new Error('File payload is empty.');
+  if (bytes.length > TRUSTED_BRAND_LOGO_MAX_BYTES) {
+    throw new Error(`File exceeds maximum allowed size of ${Math.round(TRUSTED_BRAND_LOGO_MAX_BYTES / (1024 * 1024))} MB.`);
+  }
+
+  const startsWith = (...signature: number[]) =>
+    signature.every((value, index) => bytes[index] === value);
+  if (extension === '.png' && !startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) {
+    throw new Error('Invalid PNG image file header.');
+  }
+  if ((extension === '.jpg' || extension === '.jpeg') && !startsWith(0xff, 0xd8, 0xff)) {
+    throw new Error('Invalid JPEG image file header.');
+  }
+  if (
+    extension === '.webp' &&
+    !(bytes.length >= 12 && startsWith(0x52, 0x49, 0x46, 0x46) &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50)
+  ) {
+    throw new Error('Invalid WebP image file header.');
+  }
+  if (
+    extension === '.gif' &&
+    !(
+      startsWith(0x47, 0x49, 0x46, 0x38, 0x37, 0x61) ||
+      startsWith(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)
+    )
+  ) {
+    throw new Error('Invalid GIF image file header.');
+  }
+  if (extension === '.svg') {
+    let markup: string;
+    try {
+      markup = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error('SVG logo must be valid UTF-8.');
+    }
+    const safe = sanitizeSvgMarkup(markup);
+    if (!safe) throw new Error('Invalid or unsafe SVG logo file.');
+    return { extension, data: new TextEncoder().encode(safe) };
+  }
+  return { extension, data: bytes };
 }
 
 export function sanitizeBrandLogoUrl(raw?: string): string | undefined {
@@ -85,6 +155,33 @@ export function sortTrustedBrands(items: TrustedBrand[]): TrustedBrand[] {
   });
 }
 
+export function hasActiveTrustedBrandName(
+  items: TrustedBrand[],
+  name: string,
+  exceptId?: string
+): boolean {
+  const normalizedName = String(name || '').trim().toLowerCase();
+  return (items || []).some(
+    (brand) =>
+      brand.id !== exceptId &&
+      !brand.archived &&
+      brand.name.trim().toLowerCase() === normalizedName
+  );
+}
+
+export function placeTrustedBrandAtOrder(
+  items: TrustedBrand[],
+  brand: TrustedBrand,
+  displayOrder: number
+): TrustedBrand[] {
+  const ordered = sortTrustedBrands((items || []).filter((item) => item.id !== brand.id));
+  const requestedOrder = Number.isSafeInteger(displayOrder) && displayOrder > 0
+    ? displayOrder
+    : ordered.length + 1;
+  ordered.splice(Math.min(ordered.length, requestedOrder - 1), 0, brand);
+  return ordered.map((item, index) => ({ ...item, displayOrder: index + 1 }));
+}
+
 export function filterPublicBrands(items: TrustedBrand[]): TrustedBrand[] {
   return sortTrustedBrands(
     (items || []).filter((b) => b.status === 'Published' && !b.archived && sanitizeBrandLogoUrl(b.logoUrl))
@@ -98,6 +195,14 @@ export function validateBrandInput(input: Partial<TrustedBrand>): { valid: boole
   else if (name.length > 120) errors.push('Brand name must be 120 characters or fewer.');
   if (!sanitizeBrandLogoUrl(input.logoUrl)) {
     errors.push('A valid uploaded brand logo image is required.');
+  }
+  if (
+    input.displayOrder !== undefined &&
+    input.displayOrder !== null &&
+    String(input.displayOrder).trim() !== '' &&
+    (!Number.isSafeInteger(Number(input.displayOrder)) || Number(input.displayOrder) < 1)
+  ) {
+    errors.push('Display order must be a positive whole number.');
   }
   return { valid: errors.length === 0, errors };
 }

@@ -179,6 +179,27 @@ test('resolveSmtpConfig uses implicit TLS on port 465 unless SMTP_SECURE overrid
   }
 });
 
+test('resolveSmtpConfig removes copied spaces from Gmail App Passwords', () => {
+  const previous = {
+    host: process.env.SMTP_HOST,
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  };
+  process.env.SMTP_HOST = 'smtp.gmail.com';
+  process.env.SMTP_USER = 'kitchkraftindustries@gmail.com';
+  process.env.SMTP_PASS = 'abcd efgh ijkl mnop';
+  try {
+    assert.equal(resolveSmtpConfig().pass, 'abcdefghijklmnop');
+  } finally {
+    if (previous.host === undefined) delete process.env.SMTP_HOST;
+    else process.env.SMTP_HOST = previous.host;
+    if (previous.user === undefined) delete process.env.SMTP_USER;
+    else process.env.SMTP_USER = previous.user;
+    if (previous.pass === undefined) delete process.env.SMTP_PASS;
+    else process.env.SMTP_PASS = previous.pass;
+  }
+});
+
 test('classifySmtpError maps transport errors to short actionable codes', () => {
   assert.equal(classifySmtpError({ code: 'EAUTH', message: 'Invalid login' }), 'smtp_auth_failed');
   assert.equal(
@@ -234,16 +255,20 @@ test('sendInquiryNotificationEmail flags connection failures as retryable', asyn
   const prevUser = process.env.SMTP_USER;
   const prevPass = process.env.SMTP_PASS;
   const prevAllow = process.env.SMTP_ALLOW_NO_AUTH;
-  // Reserve an unused port, then close the listener so connecting yields ECONNREFUSED.
-  const probe = await new Promise<number>((resolve) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as net.AddressInfo).port;
-      s.close(() => resolve(port));
-    });
+  let connectionAttempts = 0;
+  const temporaryFailureServer = net.createServer((socket) => {
+    connectionAttempts += 1;
+    socket.on('error', () => undefined);
+    socket.write('220 local test relay ready\r\n');
+    socket.once('data', () => socket.destroy());
   });
+  await new Promise<void>((resolve, reject) => {
+    temporaryFailureServer.once('error', reject);
+    temporaryFailureServer.listen(0, '127.0.0.1', resolve);
+  });
+  const address = temporaryFailureServer.address() as net.AddressInfo;
   process.env.SMTP_HOST = '127.0.0.1';
-  process.env.SMTP_PORT = String(probe);
+  process.env.SMTP_PORT = String(address.port);
   process.env.SMTP_SECURE = 'false';
   process.env.SMTP_USER = 'user';
   process.env.SMTP_PASS = 'pass';
@@ -263,7 +288,11 @@ test('sendInquiryNotificationEmail flags connection failures as retryable', asyn
     assert.equal(res.sent, false);
     assert.equal(res.retryable, true);
     assert.ok(res.errorCode && res.errorCode !== 'smtp_not_configured');
+    assert.equal(connectionAttempts, 3, 'the SMTP sender should retry transient connection resets');
   } finally {
+    await new Promise<void>((resolve, reject) => {
+      temporaryFailureServer.close((err) => (err ? reject(err) : resolve()));
+    });
     if (prevHost !== undefined) process.env.SMTP_HOST = prevHost; else delete process.env.SMTP_HOST;
     if (prevPort !== undefined) process.env.SMTP_PORT = prevPort; else delete process.env.SMTP_PORT;
     if (prevSecure !== undefined) process.env.SMTP_SECURE = prevSecure; else delete process.env.SMTP_SECURE;

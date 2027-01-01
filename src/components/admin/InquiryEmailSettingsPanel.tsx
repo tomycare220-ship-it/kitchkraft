@@ -489,6 +489,8 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                               >
                                 {log.customerConfirmationStatus === 'sent'
                                   ? 'Sent'
+                                    : log.customerConfirmationStatus === 'pending'
+                                    ? 'Pending delivery'
                                   : log.customerConfirmationStatus === 'failed'
                                   ? `Failed (${log.customerConfirmationErrorCode || 'unknown'})`
                                   : 'Not attempted'}
@@ -502,7 +504,11 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                           )}
                         </td>
                         <td className="py-2 px-3 align-top text-right">
-                          {!log.isTest && log.payloadSnapshot && log.status !== 'sent' ? (
+                          {!log.isTest &&
+                          log.payloadSnapshot &&
+                          (log.status !== 'sent' ||
+                            log.customerConfirmationStatus === 'failed' ||
+                            log.customerConfirmationStatus === 'pending') ? (
                             <button
                               type="button"
                               disabled={retryingLogId === log.id}
@@ -515,7 +521,9 @@ export const InquiryEmailSettingsPanel: React.FC<InquiryEmailSettingsPanelProps>
                               ) : (
                                 <RotateCcw className="w-3 h-3" />
                               )}
-                              <span>Retry</span>
+                              <span>
+                                {log.status === 'sent' ? 'Retry customer copy' : 'Retry'}
+                              </span>
                             </button>
                           ) : (
                             <span className="text-[10px] text-slate-400">—</span>

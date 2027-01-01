@@ -63,9 +63,15 @@ retry, logging, UI feedback) is fixed by this release.
 - **Secret-safe failure logging**: on a failed send the server logs the error code, `host:port`, the
   relay response and any config warnings (never the password), e.g.
   `[InquiryEmail] Delivery failed for lead … | code=smtp_auth_failed | host=smtp.titan.email:587 | …`.
-- **Automatic retry** stays in place for transient network failures (1 min then 5 min, same log
-  record, never double-sends); auth/config errors (`smtp_auth_failed`, `smtp_not_configured`) are
-  not retried — they need an operator to fix the credentials, which is exactly the current case.
+- **Automatic retry** is bounded for transient network failures (1 min then 5 min) and updates
+  the same persisted delivery log. Sales-desk notifications and customer confirmations have
+  separate delivery states and attempt counts; a customer-copy retry never resends a sales
+  notification already accepted by the provider. Failed transient deliveries are recovered
+  after a server restart. Authentication/configuration errors (`smtp_auth_failed`,
+  `smtp_not_configured`) are not retried automatically and require an operator to fix the
+  credentials.
+- **Gmail App Passwords** pasted with Google's display spaces are normalized server-side before
+  authentication. `SMTP_FROM` should still match the authenticated Gmail mailbox.
 - **`KITCHKRAFT_ENQUIRY_TO` / `KITCHKRAFT_ENQUIRY_FROM`** env vars are supported (`TO` overrides the
   Super Admin recipient; `FROM` is used if `SMTP_FROM` is unset).
 - **`scripts/verify-smtp-live.sh`** — one-command live diagnosis + verification on the VPS (masked

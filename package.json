@@ -9,7 +9,7 @@
     "build": "vite build && esbuild src/server/main.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit --allowJs false",
     "test": "tsx --test --test-concurrency=1 \"src/**/*.test.ts\" firestore.rules.test.ts"
   },
   "dependencies": {

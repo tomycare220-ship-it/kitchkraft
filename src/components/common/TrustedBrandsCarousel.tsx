@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { TrustedBrand, TrustedBrandsDisplaySettings } from '../../types';
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { TrustedBrand, TrustedBrandsDisplaySettings } from "../../types";
 import {
   DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS,
   filterPublicBrands,
-} from '../../utils/brandsAndReviews';
+} from "../../utils/brandsAndReviews";
 
 interface TrustedBrandsCarouselProps {
   brands: TrustedBrand[];
@@ -16,13 +16,17 @@ interface TrustedBrandsCarouselProps {
  * Each brand logo renders inside a 1:1 square 3D box (~1 inch on desktop via responsive sizing).
  * Auto-slides, pauses on hover, supports touch swipe, arrows and dots, respects reduced motion.
  */
-export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ brands, settings }) => {
+export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({
+  brands,
+  settings,
+}) => {
   const effective = settings || DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS;
   const visible = useMemo(() => filterPublicBrands(brands || []), [brands]);
 
   const [perView, setPerView] = useState(5);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(5);
   const [paused, setPaused] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const touchStartX = useRef<number | null>(null);
   const touchDeltaX = useRef(0);
@@ -30,44 +34,98 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
 
   useEffect(() => {
     const update = () => {
-      if (typeof window === 'undefined') return;
+      if (typeof window === "undefined") return;
       if (window.innerWidth >= 1024) setPerView(5);
       else if (window.innerWidth >= 768) setPerView(4);
       else if (window.innerWidth >= 480) setPerView(3);
       else setPerView(2);
     };
     update();
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     setReducedMotion(mq.matches);
     const handler = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-    mq.addEventListener?.('change', handler);
-    return () => mq.removeEventListener?.('change', handler);
+    mq.addEventListener?.("change", handler);
+    return () => mq.removeEventListener?.("change", handler);
   }, []);
 
-  const maxIndex = Math.max(0, visible.length - perView);
-  useEffect(() => {
-    setIndex((prev) => Math.min(prev, maxIndex));
-  }, [maxIndex]);
+  const shouldLoop = visible.length > perView;
+  const leadingClones = shouldLoop ? perView : 0;
+  const trackBrands = shouldLoop
+    ? [
+        ...visible.slice(-perView).map((brand) => ({ brand, key: `leading-${brand.id}` })),
+        ...visible.map((brand) => ({ brand, key: `brand-${brand.id}` })),
+        ...visible.slice(0, perView).map((brand) => ({ brand, key: `trailing-${brand.id}` })),
+      ]
+    : visible.map((brand) => ({ brand, key: `brand-${brand.id}` }));
 
   useEffect(() => {
-    if (!effective.autoplayEnabled || reducedMotion || paused || maxIndex <= 0) return;
-    const ms = Math.min(15000, Math.max(1500, effective.autoplayIntervalMs || 3200));
+    setIndex(shouldLoop ? perView : 0);
+  }, [perView, shouldLoop, visible.length]);
+
+  useEffect(() => {
+    if (!effective.autoplayEnabled || reducedMotion || paused || !shouldLoop)
+      return;
+    const ms = Math.min(
+      15000,
+      Math.max(1500, effective.autoplayIntervalMs || 3200),
+    );
     const timer = window.setInterval(() => {
-      setIndex((prev) => (prev >= maxIndex ? 0 : prev + 1));
+      setIndex((prev) =>
+        prev >= leadingClones + visible.length - 1
+          ? leadingClones + visible.length
+          : prev + 1
+      );
     }, ms);
     return () => window.clearInterval(timer);
-  }, [effective.autoplayEnabled, effective.autoplayIntervalMs, reducedMotion, paused, maxIndex]);
+  }, [
+    effective.autoplayEnabled,
+    effective.autoplayIntervalMs,
+    reducedMotion,
+    paused,
+    shouldLoop,
+    leadingClones,
+    visible.length,
+  ]);
 
   if (visible.length === 0) return null;
 
-  const goPrev = () => setIndex((prev) => (prev <= 0 ? maxIndex : prev - 1));
-  const goNext = () => setIndex((prev) => (prev >= maxIndex ? 0 : prev + 1));
+  const goPrev = () => {
+    if (!shouldLoop) return;
+    setIndex((prev) => {
+      if (prev <= leadingClones) {
+        return reducedMotion ? leadingClones + visible.length - 1 : leadingClones - 1;
+      }
+      return prev - 1;
+    });
+  };
+  const goNext = () => {
+    if (!shouldLoop) return;
+    setIndex((prev) => {
+      if (prev >= leadingClones + visible.length - 1) {
+        return reducedMotion ? leadingClones : leadingClones + visible.length;
+      }
+      return prev + 1;
+    });
+  };
+
+  const handleTrackTransitionEnd = (event: React.TransitionEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || !shouldLoop || reducedMotion) return;
+    if (index === leadingClones + visible.length) {
+      setResetting(true);
+      setIndex(leadingClones);
+      window.requestAnimationFrame(() => setResetting(false));
+    } else if (index === leadingClones - 1) {
+      setResetting(true);
+      setIndex(leadingClones + visible.length - 1);
+      window.requestAnimationFrame(() => setResetting(false));
+    }
+  };
 
   const onTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0]?.clientX ?? null;
@@ -88,7 +146,10 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
   };
 
   const shiftPercent = (index * 100) / perView;
-  const totalStops = maxIndex + 1;
+  const selectedStop = shouldLoop
+    ? ((index - leadingClones) % visible.length + visible.length) % visible.length
+    : 0;
+  const totalStops = shouldLoop ? visible.length : 0;
 
   return (
     <section
@@ -114,7 +175,7 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
             </h2>
           </div>
 
-          {maxIndex > 0 && (
+          {shouldLoop && (
             <div className="flex items-center gap-2 self-center md:self-auto">
               <button
                 type="button"
@@ -144,17 +205,21 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
         >
           <div
             className="flex transition-transform duration-700 ease-out will-change-transform"
+            onTransitionEnd={handleTrackTransitionEnd}
             style={{
               transform: `translateX(-${shiftPercent}%)`,
-              transitionDuration: reducedMotion ? '0ms' : undefined,
+              transitionDuration: reducedMotion || resetting ? "0ms" : undefined,
             }}
           >
-            {visible.map((brand) => (
-              <div key={brand.id} className="shrink-0 px-2" style={{ width: `${100 / perView}%` }}>
+            {trackBrands.map(({ brand, key }) => (
+              <div
+                key={key}
+                className="shrink-0 px-2"
+                style={{ width: `${100 / perView}%` }}
+              >
                 <div className="flex items-center justify-center">
-                  {/* 1:1 square box — approx 1 inch (96px) on desktop via responsive sizing */}
                   <div
-                    className="kk-brand-3d-box group relative w-[88px] h-[88px] sm:w-[96px] sm:h-[96px] lg:w-[104px] lg:h-[104px] rounded-2xl flex items-center justify-center p-3 cursor-default"
+                    className="kk-brand-3d-box group relative w-24 h-24 rounded-2xl flex items-center justify-center p-3 cursor-default"
                     title={brand.name}
                     aria-label={brand.name}
                     data-testid={`trusted-brand-box-${brand.id}`}
@@ -165,7 +230,12 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
                         alt={`${brand.name} logo`}
                         loading="lazy"
                         decoding="async"
-                        onError={() => setImageErrors((prev) => ({ ...prev, [brand.id]: true }))}
+                        onError={() =>
+                          setImageErrors((prev) => ({
+                            ...prev,
+                            [brand.id]: true,
+                          }))
+                        }
                         className="max-w-full max-h-full w-full h-full object-contain select-none"
                         draggable={false}
                       />
@@ -182,17 +252,23 @@ export const TrustedBrandsCarousel: React.FC<TrustedBrandsCarouselProps> = ({ br
         </div>
 
         {totalStops > 1 && (
-          <div className="flex items-center justify-center gap-2 mt-5" role="tablist" aria-label="Brand slides">
+          <div
+            className="flex items-center justify-center gap-2 mt-5"
+            role="tablist"
+            aria-label="Brand slides"
+          >
             {Array.from({ length: totalStops }).map((_, i) => (
               <button
                 key={i}
                 type="button"
                 role="tab"
-                aria-selected={i === index}
+                aria-selected={i === selectedStop}
                 aria-label={`Go to brands slide ${i + 1}`}
                 onClick={() => setIndex(i)}
                 className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                  i === index ? 'w-7 bg-[#07834B]' : 'w-2 bg-[#0B2D5C]/25 hover:bg-[#0B2D5C]/50'
+                  i === selectedStop
+                    ? "w-7 bg-[#07834B]"
+                    : "w-2 bg-[#0B2D5C]/25 hover:bg-[#0B2D5C]/50"
                 }`}
               />
             ))}

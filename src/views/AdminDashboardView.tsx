@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   LayoutDashboard,
   Boxes,
@@ -78,6 +79,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '../components/brand/Logo';
 import { useTheme } from '../contexts/ThemeContext';
+import './AdminDashboardView.css';
 import {
   Product,
   Category,
@@ -301,6 +303,18 @@ function formatSidebarGroupLabel(groupName: string): string {
   if (groupName === 'PAYMENT MANAGEMENT') return 'Payment Management';
   if (groupName === 'ADMINISTRATION') return 'Administration';
   return groupName;
+}
+
+function formatDashboardValue(value: unknown, currency = false): string {
+  const numberValue =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(numberValue)) return '—';
+  const formatted = numberValue.toLocaleString('en-IN');
+  return currency ? `₹${formatted}` : formatted;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
@@ -925,10 +939,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'Overview' },
 
       // Sales & CRM
-      { id: 'crm', label: 'Leads & Enquiries CRM', icon: Users, group: 'Sales & Customers', count: crmLeads.length },
+      { id: 'crm', label: 'Enquiries', icon: Users, group: 'Sales & Customers', count: crmLeads.length },
       { id: 'quotations', label: 'Quotations', icon: FileSpreadsheet, group: 'Sales & Customers', count: quotations.length },
-      { id: 'orders', label: 'Sales Orders', icon: ShoppingBag, group: 'Sales & Customers', count: orders.length },
-      { id: 'customers', label: 'Customers & Compare', icon: Heart, group: 'Sales & Customers' },
+      { id: 'orders', label: 'Orders', icon: ShoppingBag, group: 'Sales & Customers', count: orders.length },
+      { id: 'customers', label: 'Customers', icon: Heart, group: 'Sales & Customers' },
       { id: 'customer-carts', label: 'Customer Carts', icon: ShoppingCart, group: 'Sales & Customers' },
 
       // Billing, Accounting & E-Way Bill
@@ -944,13 +958,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       },
       { id: 'erp', label: 'Accounting ERP Suite', icon: BookOpen, group: 'Billing & Accounting' },
       { id: 'purchases', label: 'Purchases & Suppliers', icon: Truck, group: 'Billing & Accounting', count: purchaseOrders.length },
-      { id: 'reports', label: 'GST & Financial Reports', icon: BarChart3, group: 'Billing & Accounting' },
+      { id: 'reports', label: 'Analytics', icon: BarChart3, group: 'Billing & Accounting' },
       { id: 'eway-bill', label: 'E-Way Bill Management', icon: FileCheck2, group: 'Billing & Accounting', count: ewayBillRecords.length },
 
       // PRODUCT & INVENTORY MANAGEMENT (8 Unified Sections + Specialized Machinery)
       {
         id: 'products-catalog',
-        label: 'Product Catalog Management',
+        label: 'Products',
         icon: Boxes,
         group: 'Product & Inventory Management',
         count: products.filter((p) => !p.archived).length,
@@ -971,7 +985,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       },
       {
         id: 'products-categories',
-        label: 'Product Categories Management',
+        label: 'Categories',
         icon: FolderTree,
         group: 'Product & Inventory Management',
         count: categories.length,
@@ -1017,7 +1031,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       },
 
       // WEBSITE MANAGEMENT (Super Admin — All 7 Pages + Global Settings + Change History)
-      { id: 'web-home', label: 'Home Page', icon: Globe, group: 'Website Management' },
+      { id: 'web-home', label: 'Website Content', icon: Globe, group: 'Website Management' },
       { id: 'web-about', label: 'About Us Page', icon: Award, group: 'Website Management' },
       { id: 'web-products', label: 'Products Page', icon: Boxes, group: 'Website Management' },
       { id: 'web-ice-cream', label: 'Ice Cream Machinery Page Manager', icon: IceCream, group: 'Website Management' },
@@ -1031,8 +1045,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       { id: 'web-chef-welcome', label: 'Cinematic Welcome Experience Manager', icon: Sparkles, group: 'Website Management' },
       { id: 'web-welcome-popup', label: 'Welcome Popup & Announcements', icon: Sparkles, group: 'Website Management' },
       { id: 'testimonials', label: 'Client Testimonials', icon: Award, group: 'Website Management' },
-      { id: 'trusted-brands', label: 'Trusted Brands Manager', icon: ImageIcon, group: 'Website Management' },
-      { id: 'product-reviews', label: 'Customer Product Reviews', icon: MessageSquare, group: 'Website Management' },
+      { id: 'trusted-brands', label: 'Brands', icon: ImageIcon, group: 'Website Management' },
+      { id: 'product-reviews', label: 'Reviews', icon: MessageSquare, group: 'Website Management' },
       { id: 'whatsapp-chat', label: 'WhatsApp Chat Settings', icon: MessageCircle, group: 'Website Management' },
       { id: 'web-history', label: 'Website Change History', icon: History, group: 'Website Management' },
 
@@ -1571,6 +1585,127 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     ? 'bg-emerald-600 text-white'
     : 'bg-blue-600 text-white';
 
+  const revenueAnalytics = useMemo(() => {
+    const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    const firstDay = new Date();
+    firstDay.setHours(0, 0, 0, 0);
+    firstDay.setDate(firstDay.getDate() - 6);
+
+    const dates = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(firstDay);
+      date.setDate(firstDay.getDate() + index);
+      return date;
+    });
+    const revenueByDay = new Map<string, number>();
+
+    orders.forEach((order) => {
+      if (order.paymentStatus !== 'Approved') return;
+      const orderDate = new Date(order.createdAt);
+      const amount = Number(order.netPayable);
+      if (!Number.isFinite(orderDate.getTime()) || !Number.isFinite(amount)) return;
+      const key = dayKey(orderDate);
+      if (dates.some((date) => dayKey(date) === key)) {
+        revenueByDay.set(key, (revenueByDay.get(key) || 0) + amount);
+      }
+    });
+
+    return dates.map((date) => ({
+      label: date.toLocaleDateString('en-IN', { weekday: 'short' }),
+      title: date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+      amount: revenueByDay.get(dayKey(date)) || 0,
+    }));
+  }, [orders]);
+
+  const orderStatusPerformance = useMemo(() => {
+    const statusCounts = new Map<string, number>();
+    orders.forEach((order) => {
+      const status = String(order.orderStatus || 'Unknown');
+      statusCounts.set(status, (statusCounts.get(status) || 0) + 1);
+    });
+    return [...statusCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  }, [orders]);
+
+  const recentEnquiries = useMemo(
+    () =>
+      [...crmLeads]
+        .sort((a, b) => {
+          const aCreatedAt = Date.parse(a.createdAt);
+          const bCreatedAt = Date.parse(b.createdAt);
+          return (Number.isFinite(bCreatedAt) ? bCreatedAt : 0) - (Number.isFinite(aCreatedAt) ? aCreatedAt : 0);
+        })
+        .slice(0, 5),
+    [crmLeads]
+  );
+
+  const recentOrders = useMemo(
+    () =>
+      [...orders]
+        .sort((a, b) => {
+          const aCreatedAt = Date.parse(a.createdAt);
+          const bCreatedAt = Date.parse(b.createdAt);
+          return (Number.isFinite(bCreatedAt) ? bCreatedAt : 0) - (Number.isFinite(aCreatedAt) ? aCreatedAt : 0);
+        })
+        .slice(0, 5),
+    [orders]
+  );
+  const maxDailyRevenue = Math.max(0, ...revenueAnalytics.map((day) => day.amount));
+
+  const superAdminMetricCards = [
+    {
+      label: 'Total Revenue',
+      value: formatDashboardValue(financialSummary?.totalSales ?? metrics?.totalRevenue, true),
+      detail: `Receivables: ${formatDashboardValue(financialSummary?.totalReceivables, true)}`,
+      icon: IndianRupee,
+      accent: 'kk-kpi-accent-teal',
+      target: 'reports' as AdminModule,
+    },
+    {
+      label: 'Total Orders',
+      value: formatDashboardValue(metrics?.totalOrders ?? (loading ? undefined : orders.length)),
+      detail: 'All recorded commercial orders',
+      icon: ShoppingBag,
+      accent: 'kk-kpi-accent-cyan',
+      target: 'orders' as AdminModule,
+    },
+    {
+      label: 'Total Products',
+      value: formatDashboardValue(metrics?.totalProducts ?? (loading ? undefined : products.length)),
+      detail: `${formatDashboardValue(metrics?.lowStockCount ?? (loading ? undefined : lowStockProducts.length))} low-stock`,
+      icon: Boxes,
+      accent: 'kk-kpi-accent-purple',
+      target: 'products-catalog' as AdminModule,
+    },
+    {
+      label: 'Total Customers',
+      value: formatDashboardValue(metrics?.totalCustomers),
+      detail: 'Registered customer accounts',
+      icon: Users,
+      accent: 'kk-kpi-accent-orange',
+      target: 'customers' as AdminModule,
+    },
+    {
+      label: 'Pending Enquiries',
+      value: formatDashboardValue(
+        metrics?.openLeads ??
+          (loading ? undefined : crmLeads.filter((lead) => lead.stage !== 'Won' && lead.stage !== 'Lost').length)
+      ),
+      detail: `${formatDashboardValue(loading ? undefined : crmLeads.length)} enquiries in CRM`,
+      icon: MessageSquare,
+      accent: 'kk-kpi-accent-cyan',
+      target: 'crm' as AdminModule,
+    },
+    {
+      label: 'Pending Payments',
+      value: formatDashboardValue(
+        metrics?.pendingVerification ?? (loading ? undefined : pendingVerificationOrders.length)
+      ),
+      detail: 'Payment proofs awaiting review',
+      icon: Clock,
+      accent: 'kk-kpi-accent-orange',
+      target: 'payments' as AdminModule,
+    },
+  ];
+
   const renderSidebarNav = (isMobile = false) => (
     <div className="flex flex-col h-full">
       {/* Brand Header */}
@@ -1579,7 +1714,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           {sidebarCollapsed && !isMobile ? (
             <Logo size="sm" variant="icon" />
           ) : (
-            <Logo size="sm" />
+            <Logo size="sm" variant="white" />
           )}
         </div>
         {isMobile && (
@@ -1632,10 +1767,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       key={mod.id}
                       type="button"
                       onClick={() => navigateModule(mod.id)}
-                      className={`w-full flex items-center justify-center p-2 rounded-lg transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-[#07834B] text-white shadow-xs'
-                          : 'text-slate-600 hover:bg-emerald-50 hover:text-[#045C37]'
+                      className={`kk-sidebar-collapsed-item w-full flex items-center justify-center p-2 rounded-lg transition-colors cursor-pointer ${
+                        isActive ? 'kk-sidebar-collapsed-item-active' : ''
                       }`}
                       title={mod.label}
                     >
@@ -1798,9 +1931,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   );
 
   return (
-    <div className="h-screen overflow-hidden bg-slate-100 flex flex-col antialiased">
+    <MotionConfig reducedMotion="user">
+    <div className="kk-admin-shell h-screen overflow-hidden bg-slate-100 flex flex-col antialiased">
       {/* Top Bar */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-3 sticky top-0 z-30">
+      <motion.header
+        initial={{ opacity: 0, y: -8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: 'easeOut' }}
+        className="kk-admin-header bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-3 sticky top-0 z-30"
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -1984,7 +2123,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </button>
           </div>
         </div>
-      </header>
+      </motion.header>
 
       {/* Inline Feedback Banner */}
       {actionBanner && (
@@ -2020,29 +2159,54 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* Main Body */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
         {/* Desktop Sidebar */}
-        <aside
-          className={`hidden lg:flex flex-col shrink-0 h-full overflow-hidden bg-white border-r border-slate-200 transition-all duration-200 select-none ${
+        <motion.aside
+          layout
+          transition={{ duration: 0.2, ease: 'easeOut' }}
+          className={`kk-admin-sidebar hidden lg:flex flex-col shrink-0 h-full overflow-hidden bg-white border-r border-slate-200 transition-all duration-200 select-none ${
             sidebarCollapsed ? 'w-16' : 'w-64'
           }`}
         >
           {renderSidebarNav(false)}
-        </aside>
+        </motion.aside>
 
         {/* Mobile Drawer Sidebar */}
-        {mobileMenuOpen && (
-          <div className="lg:hidden fixed inset-0 z-50 flex">
+        <AnimatePresence initial={false}>
+          {mobileMenuOpen && (
+            <motion.div
+              className="lg:hidden fixed inset-0 z-50 flex"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+            >
             <div
               className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <aside className="relative z-10 w-72 max-w-[85vw] bg-white h-full shadow-2xl border-r border-slate-200">
+            <motion.aside
+              initial={{ x: -28 }}
+              animate={{ x: 0 }}
+              exit={{ x: -28 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="kk-admin-sidebar relative z-10 w-72 max-w-[85vw] bg-white h-full shadow-2xl border-r border-slate-200"
+            >
               {renderSidebarNav(true)}
-            </aside>
-          </div>
-        )}
+            </motion.aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Active Module Content */}
-        <main ref={mainContentRef} className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 min-w-0">
+        <main ref={mainContentRef} className="kk-admin-main flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 min-w-0">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeModule}
+              className="kk-admin-page-transition"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+            >
           {/* Global Breadcrumb & Back-to-Dashboard Navigation on All Sub-Modules */}
           {activeModule !== 'dashboard' && (
             <AdminModuleBreadcrumb
@@ -2121,64 +2285,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
-              {/* KPI Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                  <div className="flex justify-between items-center text-slate-500 text-xs font-semibold">
-                    <span>Verified Sales Revenue</span>
-                    <TrendingUp className="w-4 h-4 text-emerald-600" />
-                  </div>
-                  <div className="text-2xl font-black text-slate-900 font-mono tabular-nums">
-                    ₹{(financialSummary?.totalSales ?? metrics?.totalRevenue ?? 0).toLocaleString('en-IN')}
-                  </div>
-                  <div className="text-[11px] text-emerald-700 font-medium">
-                    Receivables: ₹{(financialSummary?.totalReceivables || 0).toLocaleString('en-IN')}
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                  <div className="flex justify-between items-center text-slate-500 text-xs font-semibold">
-                    <span>Pending Payment Proofs</span>
-                    <Clock className="w-4 h-4 text-amber-500" />
-                  </div>
-                  <div className="text-2xl font-black text-amber-600 font-mono tabular-nums">
-                    {pendingVerificationOrders.length}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateModule('payments')}
-                    className="text-[11px] text-blue-700 font-semibold hover:underline cursor-pointer"
-                  >
-                    Open Reconciliation Queue →
-                  </button>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                  <div className="flex justify-between items-center text-slate-500 text-xs font-semibold">
-                    <span>Active Leads & Quotations</span>
-                    <FileSpreadsheet className="w-4 h-4 text-blue-600" />
-                  </div>
-                  <div className="text-2xl font-black text-slate-900 font-mono tabular-nums">
-                    {crmLeads.length} / {quotations.length}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {orders.length} commercial sales orders active
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                  <div className="flex justify-between items-center text-slate-500 text-xs font-semibold">
-                    <span>Catalog & Low Stock</span>
-                    <AlertTriangle className="w-4 h-4 text-red-500" />
-                  </div>
-                  <div className="text-2xl font-black text-slate-900 font-mono tabular-nums">
-                    {products.length}{' '}
-                    <span className="text-sm text-red-600">({lowStockProducts.length} low)</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Live across storefront & 3D Showroom
-                  </div>
-                </div>
+              {/* Live business metrics */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6 gap-4">
+                {superAdminMetricCards.map((card, index) => {
+                  const Icon = card.icon;
+                  return (
+                    <motion.button
+                      key={card.label}
+                      type="button"
+                      onClick={() => navigateModule(card.target)}
+                      className={`kk-dashboard-kpi ${card.accent} text-left`}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.24, delay: index * 0.035 }}
+                      whileHover={{ y: -3 }}
+                      whileTap={{ scale: 0.99 }}
+                    >
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="kk-dashboard-kpi-label">{card.label}</span>
+                        <span className="kk-dashboard-kpi-icon">
+                          <Icon className="w-4 h-4" />
+                        </span>
+                      </div>
+                      <div className="kk-dashboard-kpi-value">
+                        {card.value === '—' && loading ? (
+                          <span className="kk-dashboard-skeleton" aria-label="Loading metric" />
+                        ) : (
+                          card.value
+                        )}
+                      </div>
+                      <div className="kk-dashboard-kpi-detail">{card.detail}</div>
+                    </motion.button>
+                  );
+                })}
               </div>
 
               {/* Quick Workspace Launchers */}
@@ -2211,11 +2350,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 ].map((card) => {
                   const Icon = card.icon;
                   return (
-                    <button
+                    <motion.button
                       key={card.mod}
                       type="button"
                       onClick={() => navigateModule(card.mod)}
-                      className="text-left bg-white p-4 rounded-2xl border border-slate-200 hover:border-blue-400 transition-colors group cursor-pointer"
+                      className="kk-dashboard-action text-left bg-white p-4 rounded-2xl border border-slate-200 hover:border-blue-400 transition-colors group cursor-pointer"
+                      whileHover={{ y: -3 }}
+                      whileTap={{ scale: 0.99 }}
                     >
                       <div className="flex items-center justify-between mb-2">
                         <div className="p-2 rounded-lg bg-slate-100 text-[#1e3a8a] group-hover:bg-blue-50">
@@ -2225,10 +2366,90 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </div>
                       <div className="font-bold text-xs text-slate-900">{card.title}</div>
                       <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">{card.desc}</p>
-                    </button>
+                    </motion.button>
                   );
                 })}
               </div>
+
+              <section className="grid grid-cols-1 xl:grid-cols-2 gap-4" aria-label="Business performance">
+                <div className="kk-dashboard-panel">
+                  <div className="kk-dashboard-panel-heading">
+                    <div>
+                      <h2 className="kk-dashboard-panel-title">Revenue Analytics</h2>
+                      <p className="kk-dashboard-panel-subtitle">Approved order revenue · last 7 days</p>
+                    </div>
+                    <div className="kk-dashboard-panel-total">
+                      {formatDashboardValue(
+                        revenueAnalytics.reduce((total, day) => total + day.amount, 0),
+                        true
+                      )}
+                    </div>
+                  </div>
+                  {revenueAnalytics.some((day) => day.amount > 0) ? (
+                    <div className="kk-dashboard-chart" role="img" aria-label="Approved revenue by day over the last seven days">
+                      {revenueAnalytics.map((day, index) => {
+                        const barHeight = maxDailyRevenue > 0 ? (day.amount / maxDailyRevenue) * 100 : 0;
+                        return (
+                          <div key={day.title} className="kk-dashboard-chart-column">
+                            <span className="kk-dashboard-chart-amount">
+                              {day.amount > 0 ? formatDashboardValue(day.amount, true) : ''}
+                            </span>
+                            <div className="kk-dashboard-chart-track">
+                              <motion.div
+                                className="kk-dashboard-chart-bar"
+                                title={`${day.title}: ${formatDashboardValue(day.amount, true)}`}
+                                initial={{ scaleY: 0 }}
+                                animate={{ scaleY: 1 }}
+                                transition={{ duration: 0.35, delay: index * 0.04 }}
+                                style={{ height: `${barHeight}%` }}
+                              />
+                            </div>
+                            <span className="kk-dashboard-chart-label">{day.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="kk-dashboard-empty">
+                      {loading && orders.length === 0 ? 'Loading sales data…' : 'No approved revenue recorded in the last 7 days.'}
+                    </div>
+                  )}
+                </div>
+
+                <div className="kk-dashboard-panel">
+                  <div className="kk-dashboard-panel-heading">
+                    <div>
+                      <h2 className="kk-dashboard-panel-title">Sales Performance</h2>
+                      <p className="kk-dashboard-panel-subtitle">Order fulfillment by current status</p>
+                    </div>
+                    <div className="kk-dashboard-panel-total">{formatDashboardValue(orders.length)} orders</div>
+                  </div>
+                  {orderStatusPerformance.length > 0 ? (
+                    <div className="kk-dashboard-status-list">
+                      {orderStatusPerformance.map(([status, count], index) => (
+                        <div key={status} className="kk-dashboard-status-row">
+                          <div className="kk-dashboard-status-label">
+                            <span>{status}</span>
+                            <span className="font-mono tabular-nums">{formatDashboardValue(count)}</span>
+                          </div>
+                          <div className="kk-dashboard-status-track">
+                            <motion.div
+                              className={`kk-dashboard-status-fill kk-dashboard-status-fill-${index}`}
+                              initial={{ width: 0 }}
+                              animate={{ width: `${(count / orders.length) * 100}%` }}
+                              transition={{ duration: 0.45, delay: index * 0.05 }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="kk-dashboard-empty">
+                      {loading ? 'Loading order performance…' : 'Order performance will appear when orders are recorded.'}
+                    </div>
+                  )}
+                </div>
+              </section>
 
               {/* Pending Payment Verification Spotlight */}
               {pendingVerificationOrders.length > 0 && (
@@ -2307,7 +2528,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {orders.slice(0, 5).map((ord) => (
+                      {recentOrders.map((ord) => (
                         <tr key={ord.id} className="hover:bg-slate-50/60">
                           <td className="py-3 px-4 font-mono font-bold text-slate-900">{ord.orderNumber}</td>
                           <td className="py-3 px-4">
@@ -2340,9 +2561,50 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </td>
                         </tr>
                       ))}
+                      {recentOrders.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
+                            {loading ? 'Loading orders…' : 'No order records are available.'}
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              <div className="kk-dashboard-panel">
+                <div className="kk-dashboard-panel-heading">
+                  <div>
+                    <h2 className="kk-dashboard-panel-title">Recent Enquiries</h2>
+                    <p className="kk-dashboard-panel-subtitle">Latest customer and business enquiries in the CRM</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateModule('crm')}
+                    className="kk-dashboard-link"
+                  >
+                    Open Enquiries
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {recentEnquiries.length > 0 ? (
+                  <div className="kk-dashboard-enquiry-list">
+                    {recentEnquiries.map((lead) => (
+                      <div key={lead.id} className="kk-dashboard-enquiry">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-100 truncate">{lead.companyName || lead.contactPerson}</div>
+                          <div className="text-xs text-slate-400 truncate">{lead.title}</div>
+                        </div>
+                        <span className="kk-dashboard-stage">{lead.stage}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="kk-dashboard-empty">
+                    {loading ? 'Loading enquiries…' : 'No enquiry records are available.'}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -4599,6 +4861,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onNotify={showBanner}
             />
           )}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 
@@ -5198,5 +5462,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         recordLabel={recordHistoryTarget?.recordLabel || ''}
       />
     </div>
+    </MotionConfig>
   );
 };

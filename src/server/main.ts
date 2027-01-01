@@ -35,9 +35,15 @@ function loadUsersModule(): Promise<UsersModule> {
 import { orderRealtimeHub } from './orderRealtime.ts';
 import { registerComplaintRoutes } from './complaintRoutes.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
+import { isCustomerOrderOwner } from '../utils/customerOrderDeletion.ts';
 import { isValidUTR } from '../utils/payment-rules.ts';
 import { CINEMATIC_VIDEOS_DIR } from './cinematicVideoService.ts';
 import { isValidCinematicPageKey } from '../utils/cinematicVideos.ts';
+import {
+  TRUSTED_BRAND_LOGO_ALLOWED_EXTS,
+  TRUSTED_BRAND_LOGO_MAX_BYTES,
+  validateBrandLogoFile,
+} from '../utils/brandsAndReviews.ts';
 import { PROFILE_PHOTOS_DIR } from './userProfileService.ts';
 import { canSessionAccessAdminProfiles } from '../utils/profileManagement.ts';
 import {
@@ -88,7 +94,7 @@ import {
   parseAndValidateVideoEmbedUrl,
 } from '../utils/iceCreamPageConfig.ts';
 
-dotenv.config();
+dotenv.config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -581,54 +587,71 @@ app.post(
   }
 );
 
-// Trusted Brand logo + Product Review image uploads (PNG/JPG/WebP + sanitized SVG)
-const BRAND_LOGO_ALLOWED = ['.png', '.jpg', '.jpeg', '.webp', '.svg'];
+// Trusted Brand logo + Product Review image uploads (raster images + sanitized SVG)
+const BRAND_LOGO_ALLOWED = TRUSTED_BRAND_LOGO_ALLOWED_EXTS;
 const REVIEW_IMAGE_ALLOWED = ['.png', '.jpg', '.jpeg', '.webp'];
-
-function sanitizeSvgForLite(raw: string): string {
-  let svg = String(raw || '').trim();
-  if (!svg || !/<svg[\s>]/i.test(svg)) return '';
-  svg = svg
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<\?xml[\s\S]*?\?>/gi, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|xlink:href)\s*=\s*("|')\s*javascript:[^"']*(\2)/gi, '$1="#"')
-    .replace(/\s(src|href|xlink:href)\s*=\s*("|')\s*https?:\/\/[^"']*(\2)/gi, '');
-  return svg;
-}
 
 // kind: 'brand-logo' | 'review-image'
 function handleUploadDataUrl(kind: 'brand-logo' | 'review-image', fileName: string, dataBase64: string) {
-  const rawName = path.basename(String(fileName || ''));
+  const rawName = path.basename(String(fileName || '').replace(/\\/g, '/'));
   const ext = path.extname(rawName).toLowerCase();
   const allowed = kind === 'brand-logo' ? BRAND_LOGO_ALLOWED : REVIEW_IMAGE_ALLOWED;
   if (!ext || !allowed.includes(ext)) {
     throw new Error(`Unsupported file type "${ext || 'unknown'}". Allowed: ${allowed.join(', ')}.`);
   }
-  const cleaned = String(dataBase64 || '').includes(',') ? String(dataBase64).split(',')[1] : String(dataBase64 || '');
+  const maxBytes = kind === 'brand-logo' ? TRUSTED_BRAND_LOGO_MAX_BYTES : 5 * 1024 * 1024;
+  const rawPayload = String(dataBase64 || '');
+  let declaredMime = '';
+  let cleaned = rawPayload;
+  if (rawPayload.startsWith('data:')) {
+    const dataUrl = /^data:([^;,]+);base64,([A-Za-z0-9+/]*={0,2})$/i.exec(rawPayload);
+    if (!dataUrl) throw new Error('Invalid image data URL.');
+    declaredMime = dataUrl[1].toLowerCase();
+    cleaned = dataUrl[2];
+  }
+  const maxEncodedLength = Math.ceil(maxBytes / 3) * 4;
+  if (cleaned.length > maxEncodedLength) {
+    throw new Error(`File exceeds maximum allowed size of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  }
+  if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+    throw new Error('Invalid base64 image payload.');
+  }
   const buffer = Buffer.from(cleaned, 'base64');
   if (!buffer.length) throw new Error('File payload is empty.');
-  const maxBytes = kind === 'brand-logo' ? 3 * 1024 * 1024 : 5 * 1024 * 1024;
-  if (buffer.length > maxBytes) throw new Error(`File exceeds maximum allowed size of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  if (buffer.length > maxBytes || buffer.toString('base64').replace(/=+$/, '') !== cleaned.replace(/=+$/, '')) {
+    throw new Error('Invalid or oversized image payload.');
+  }
 
   let outBuffer = buffer;
   let outExt = ext;
-  if (ext === '.png' && !(buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)) {
-    throw new Error('Invalid PNG image file header.');
-  }
-  if ((ext === '.jpg' || ext === '.jpeg') && !(buffer[0] === 0xff && buffer[1] === 0xd8)) {
-    throw new Error('Invalid JPEG image file header.');
-  }
-  if (ext === '.webp' && buffer.slice(0, 4).toString('ascii') !== 'RIFF') {
-    throw new Error('Invalid WebP image file header.');
-  }
-  if (ext === '.svg') {
-    const safe = sanitizeSvgForLite(buffer.toString('utf-8'));
-    if (!safe) throw new Error('Invalid or unsafe SVG logo file.');
-    outBuffer = Buffer.from(safe, 'utf-8');
+  if (kind === 'brand-logo') {
+    const expectedMime: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+    };
+    if (declaredMime && declaredMime !== expectedMime[ext]) {
+      throw new Error('The selected file type does not match its image data.');
+    }
+    const validated = validateBrandLogoFile(rawName, buffer);
+    outExt = validated.extension;
+    outBuffer = Buffer.from(validated.data);
+  } else {
+    if (buffer.length > maxBytes) {
+      throw new Error(`File exceeds maximum allowed size of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+    }
+    if (ext === '.png' && !(buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)) {
+      throw new Error('Invalid PNG image file header.');
+    }
+    if ((ext === '.jpg' || ext === '.jpeg') && !(buffer[0] === 0xff && buffer[1] === 0xd8)) {
+      throw new Error('Invalid JPEG image file header.');
+    }
+    if (ext === '.webp' && buffer.slice(0, 4).toString('ascii') !== 'RIFF') {
+      throw new Error('Invalid WebP image file header.');
+    }
   }
 
   const safeStoredName = `kk-${kind}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${outExt}`;
@@ -646,7 +669,7 @@ function handleUploadDataUrl(kind: 'brand-logo' | 'review-image', fileName: stri
   };
 }
 
-app.post('/api/uploads/brand-logo', requireAnyPermission(['cms.global_settings', 'cms.manage', 'media.manage']), (req, res) => {
+app.post('/api/uploads/brand-logo', requirePermission('cms.global_settings'), (req, res) => {
   try {
     const result = handleUploadDataUrl('brand-logo', String(req.body?.fileName || ''), String(req.body?.dataBase64 || ''));
     res.status(201).json(result);
@@ -3620,7 +3643,7 @@ app.delete('/api/orders/:id/customer', requireAuthenticatedUser, async (req, res
       return;
     }
     // Ownership check: a customer can never delete another customer's order.
-    if (String(targetOrder.customer?.email || '').toLowerCase() !== String(session.email || '').toLowerCase()) {
+    if (!isCustomerOrderOwner(targetOrder, String(session.email || ''))) {
       res.status(403).json({ error: 'Access denied. You can only delete your own orders.' });
       return;
     }
@@ -4055,8 +4078,6 @@ app.put('/api/admin/testimonials-settings', requirePermission('testimonials.mana
 });
 
 // --- Trusted Brands (Home Page "Trusted by Leading Brands" slider) ---
-const BRAND_MANAGE_PERMS: EmployeePermission[] = ['cms.global_settings', 'cms.manage', 'media.manage'];
-
 app.get('/api/trusted-brands', (_req, res) => {
   try {
     res.json(db.getPublicTrustedBrandsBundle());
@@ -4065,7 +4086,7 @@ app.get('/api/trusted-brands', (_req, res) => {
   }
 });
 
-app.get('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), (_req, res) => {
+app.get('/api/admin/trusted-brands', requirePermission('cms.global_settings'), (_req, res) => {
   try {
     res.json(db.listAdminTrustedBrands());
   } catch (err: any) {
@@ -4073,7 +4094,7 @@ app.get('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), (
   }
 });
 
-app.post('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+app.post('/api/admin/trusted-brands', requirePermission('cms.global_settings'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const brand = await db.createTrustedBrand(req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
@@ -4083,7 +4104,7 @@ app.post('/api/admin/trusted-brands', requireAnyPermission(BRAND_MANAGE_PERMS), 
   }
 });
 
-app.put('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+app.put('/api/admin/trusted-brands/:id', requirePermission('cms.global_settings'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const brand = await db.updateTrustedBrand(req.params.id, req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
@@ -4093,7 +4114,7 @@ app.put('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PERMS
   }
 });
 
-app.delete('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+app.delete('/api/admin/trusted-brands/:id', requirePermission('cms.global_settings'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const result = await db.deleteTrustedBrand(req.params.id, session?.name || 'Super Admin', session?.role || 'super_admin');
@@ -4103,7 +4124,7 @@ app.delete('/api/admin/trusted-brands/:id', requireAnyPermission(BRAND_MANAGE_PE
   }
 });
 
-app.put('/api/admin/trusted-brands-reorder', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+app.put('/api/admin/trusted-brands-reorder', requirePermission('cms.global_settings'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const brands = await db.reorderTrustedBrands(Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [], session?.name || 'Super Admin', session?.role || 'super_admin');
@@ -4113,7 +4134,7 @@ app.put('/api/admin/trusted-brands-reorder', requireAnyPermission(BRAND_MANAGE_P
   }
 });
 
-app.put('/api/admin/trusted-brands-settings', requireAnyPermission(BRAND_MANAGE_PERMS), async (req, res) => {
+app.put('/api/admin/trusted-brands-settings', requirePermission('cms.global_settings'), async (req, res) => {
   try {
     const session = (req as any).authSession;
     const settings = await db.updateTrustedBrandsSettings(req.body || {}, session?.name || 'Super Admin', session?.role || 'super_admin');
@@ -5438,8 +5459,10 @@ const REQUIRED_INQUIRY_RECIPIENT = DEFAULT_INQUIRY_RECIPIENT_EMAIL;
 // Background auto-retry for failed enquiry notification emails (safe, bounded).
 // Only transient SMTP failures are retried (never smtp_not_configured / auth errors),
 // and each log is updated in place so one enquiry is never emailed twice.
-const inquiryEmailRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+const inquiryEmailRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const INQUIRY_EMAIL_RETRY_DELAYS_MS = [60_000, 5 * 60_000]; // 1 min, then 5 min after that
+const customerConfirmationRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const customerConfirmationRetryInFlight = new Set<string>();
 
 function scheduleInquiryEmailAutoRetry(
   logId: string,
@@ -5449,9 +5472,9 @@ function scheduleInquiryEmailAutoRetry(
   attemptIndex = 0
 ): void {
   const delay = INQUIRY_EMAIL_RETRY_DELAYS_MS[attemptIndex];
-  if (delay === undefined) return;
+  if (delay === undefined || inquiryEmailRetryTimers.has(logId)) return;
   const timer = setTimeout(async () => {
-    inquiryEmailRetryTimers.delete(timer);
+    inquiryEmailRetryTimers.delete(logId);
     try {
       const existing = db.getInquiryEmailLogById(logId);
       if (!existing || existing.status === 'sent') return; // already delivered — never double-send
@@ -5463,6 +5486,7 @@ function scheduleInquiryEmailAutoRetry(
         status: result.sent ? 'sent' : 'failed',
         provider: result.provider,
         messageId: result.messageId || prev.messageId,
+        errorCode: result.sent ? undefined : result.errorCode,
         error: result.sent ? undefined : result.error,
         attempts: (prev.attempts || 1) + 1,
         lastAttemptAt: nowIso,
@@ -5477,16 +5501,34 @@ function scheduleInquiryEmailAutoRetry(
         if (currentLog && currentLog.customerConfirmationStatus !== 'sent' && payload?.email) {
           try {
             const confirmation = await sendInquiryCustomerConfirmationEmail({ inquiry: payload, settings: websiteSettings });
-            await db.updateInquiryEmailLog(logId, (prev) => ({
+            const confirmationAttemptAt = new Date().toISOString();
+            const updated = await db.updateInquiryEmailLog(logId, (prev) => ({
               ...prev,
               customerConfirmationStatus: confirmation.sent ? 'sent' : 'failed',
               customerConfirmationErrorCode: confirmation.sent ? undefined : confirmation.errorCode,
+              customerConfirmationMessageId: confirmation.sent ? confirmation.messageId : prev.customerConfirmationMessageId,
+              customerConfirmationAttempts: (prev.customerConfirmationAttempts || 0) + 1,
+              customerConfirmationLastAttemptAt: confirmationAttemptAt,
             }));
+            if (
+              !confirmation.sent &&
+              updated &&
+              isRetryableSmtpErrorCode(confirmation.errorCode)
+            ) {
+              scheduleCustomerConfirmationAutoRetry(
+                logId,
+                payload,
+                websiteSettings,
+                Math.max(0, (updated.customerConfirmationAttempts || 1) - 1)
+              );
+            }
           } catch {
             await db.updateInquiryEmailLog(logId, (prev) => ({
               ...prev,
               customerConfirmationStatus: 'failed',
               customerConfirmationErrorCode: 'smtp_dispatch_exception',
+              customerConfirmationAttempts: (prev.customerConfirmationAttempts || 0) + 1,
+              customerConfirmationLastAttemptAt: new Date().toISOString(),
             }));
           }
         }
@@ -5511,7 +5553,63 @@ function scheduleInquiryEmailAutoRetry(
   }, delay);
   // Don't keep the process alive only for a retry timer.
   if (typeof timer === 'object' && timer && typeof (timer as any).unref === 'function') (timer as any).unref();
-  inquiryEmailRetryTimers.add(timer);
+  inquiryEmailRetryTimers.set(logId, timer);
+}
+
+function scheduleCustomerConfirmationAutoRetry(
+  logId: string,
+  payload: InquiryEmailPayloadSnapshot,
+  websiteSettings: any,
+  attemptIndex = 0
+): void {
+  const delay = INQUIRY_EMAIL_RETRY_DELAYS_MS[attemptIndex];
+  if (delay === undefined || customerConfirmationRetryTimers.has(logId)) return;
+  const timer = setTimeout(async () => {
+    customerConfirmationRetryTimers.delete(logId);
+    if (customerConfirmationRetryInFlight.has(logId)) return;
+    customerConfirmationRetryInFlight.add(logId);
+    try {
+      const existing = db.getInquiryEmailLogById(logId);
+      if (
+        !existing ||
+        existing.status !== 'sent' ||
+        existing.customerConfirmationStatus === 'sent' ||
+        (existing.customerConfirmationStatus !== 'pending' &&
+          !isRetryableSmtpErrorCode(existing.customerConfirmationErrorCode)) ||
+        !isInquiryEmailTransportConfigured()
+      ) {
+        return;
+      }
+
+      const result = await sendInquiryCustomerConfirmationEmail({ inquiry: payload, settings: websiteSettings });
+      const nowIso = new Date().toISOString();
+      const updated = await db.updateInquiryEmailLog(logId, (prev) => ({
+        ...prev,
+        customerConfirmationStatus: result.sent ? 'sent' : 'failed',
+        customerConfirmationErrorCode: result.sent ? undefined : result.errorCode,
+        customerConfirmationMessageId: result.sent ? result.messageId : prev.customerConfirmationMessageId,
+        customerConfirmationAttempts: (prev.customerConfirmationAttempts || 1) + 1,
+        customerConfirmationLastAttemptAt: nowIso,
+      }));
+
+      if (result.sent) {
+        console.info(`[InquiryEmail] Customer confirmation retry delivered log=${logId}`);
+      } else {
+        console.warn(
+          `[InquiryEmail] Customer confirmation retry failed log=${logId} code=${result.errorCode || 'smtp_send_failed'}`
+        );
+        if (updated && isRetryableSmtpErrorCode(result.errorCode)) {
+          scheduleCustomerConfirmationAutoRetry(logId, payload, websiteSettings, attemptIndex + 1);
+        }
+      }
+    } catch (err: any) {
+      console.error('[InquiryEmail] Customer confirmation retry crashed:', err?.message || err);
+    } finally {
+      customerConfirmationRetryInFlight.delete(logId);
+    }
+  }, delay);
+  if (typeof timer === 'object' && timer && typeof (timer as any).unref === 'function') timer.unref();
+  customerConfirmationRetryTimers.set(logId, timer);
 }
 
 function pruneInquiryDedupeCache(now: number): void {
@@ -5598,6 +5696,7 @@ async function dispatchInquiryNotificationEmail(params: {
       status: sendResult.sent ? 'sent' : 'failed',
       provider: sendResult.provider,
       messageId: sendResult.messageId,
+      errorCode: sendResult.sent ? undefined : sendResult.errorCode,
       error: sendResult.error,
       attempts: 1,
       isTest: false,
@@ -5608,7 +5707,8 @@ async function dispatchInquiryNotificationEmail(params: {
       payloadSnapshot: params.snapshot,
       // Customer confirmation copy is tracked separately on the same log row so the
       // admin dashboard and the public email-status probe show its real outcome.
-      customerConfirmationStatus: 'skipped',
+      customerConfirmationStatus:
+        sendResult.sent && params.snapshot.email ? 'pending' : 'skipped',
     });
     const meta: InquiryEmailMeta = {
       status: logRecord.status,
@@ -5661,6 +5761,7 @@ async function dispatchInquiryNotificationEmail(params: {
         : undefined,
     };
     if (sendResult.sent && params.snapshot.email) {
+      customerConfirmationRetryInFlight.add(logRecord.id);
       try {
         const confirmation = await sendInquiryCustomerConfirmationEmail({
           inquiry: params.snapshot,
@@ -5670,6 +5771,18 @@ async function dispatchInquiryNotificationEmail(params: {
           status: confirmation.sent ? 'sent' : 'failed',
           errorCode: confirmation.sent ? undefined : confirmation.errorCode,
         };
+        const confirmationAttemptAt = new Date().toISOString();
+        await db.updateInquiryEmailLog(logRecord.id, (prev) => ({
+          ...prev,
+          customerConfirmationStatus: customerConfirmation.status,
+          customerConfirmationErrorCode: customerConfirmation.errorCode,
+          customerConfirmationMessageId: confirmation.messageId,
+          customerConfirmationAttempts: 1,
+          customerConfirmationLastAttemptAt: confirmationAttemptAt,
+        }));
+        if (!confirmation.sent && isRetryableSmtpErrorCode(confirmation.errorCode)) {
+          scheduleCustomerConfirmationAutoRetry(logRecord.id, params.snapshot, websiteSettings);
+        }
         if (!confirmation.sent) {
           console.warn(
             '[InquiryEmail] Customer confirmation failed for lead ' +
@@ -5686,15 +5799,27 @@ async function dispatchInquiryNotificationEmail(params: {
           '[InquiryEmail] Customer confirmation crashed:',
           sanitizeSmtpErrorText(String(confErr?.message || confErr), resolveSmtpConfig().pass)
         );
+        await db.updateInquiryEmailLog(logRecord.id, (prev) => ({
+          ...prev,
+          customerConfirmationStatus: 'failed',
+          customerConfirmationErrorCode: 'smtp_dispatch_exception',
+          customerConfirmationAttempts: 1,
+          customerConfirmationLastAttemptAt: new Date().toISOString(),
+        }));
+      } finally {
+        customerConfirmationRetryInFlight.delete(logRecord.id);
       }
     }
     meta.customerConfirmation = customerConfirmation;
-    // Persist the customer-copy outcome on the log row so the admin dashboard shows it.
-    await db.updateInquiryEmailLog(logRecord.id, (prev) => ({
-      ...prev,
-      customerConfirmationStatus: customerConfirmation.status,
-      customerConfirmationErrorCode: customerConfirmation.errorCode,
-    }));
+    // Persist skipped outcomes too, so the dashboard never confuses "not attempted"
+    // with a successful customer confirmation.
+    if (!sendResult.sent || !params.snapshot.email) {
+      await db.updateInquiryEmailLog(logRecord.id, (prev) => ({
+        ...prev,
+        customerConfirmationStatus: customerConfirmation.status,
+        customerConfirmationErrorCode: customerConfirmation.errorCode,
+      }));
+    }
     return meta;
   } catch (notifyErr: any) {
     console.error(
@@ -6002,6 +6127,69 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
     // Duplicate-email guard: if the sales-desk copy was already accepted by the relay, a
     // second Retry click must not send it again — report the existing receipt instead.
     if (existingLog.status === 'sent') {
+      if (
+        (existingLog.customerConfirmationStatus === 'failed' ||
+          existingLog.customerConfirmationStatus === 'pending') &&
+        existingLog.payloadSnapshot.email
+      ) {
+        if (customerConfirmationRetryInFlight.has(existingLog.id)) {
+          res.status(409).json({ error: 'The customer confirmation retry is already in progress.' });
+          return;
+        }
+        const pendingTimer = customerConfirmationRetryTimers.get(existingLog.id);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          customerConfirmationRetryTimers.delete(existingLog.id);
+        }
+        customerConfirmationRetryInFlight.add(existingLog.id);
+        try {
+          const confirmation = await sendInquiryCustomerConfirmationEmail({
+            inquiry: existingLog.payloadSnapshot,
+            settings: websiteSettings,
+          });
+          const nowIso = new Date().toISOString();
+          const updatedLog = await db.updateInquiryEmailLog(existingLog.id, (prev) => ({
+            ...prev,
+            customerConfirmationStatus: confirmation.sent ? 'sent' : 'failed',
+            customerConfirmationErrorCode: confirmation.sent ? undefined : confirmation.errorCode,
+            customerConfirmationMessageId: confirmation.sent
+              ? confirmation.messageId
+              : prev.customerConfirmationMessageId,
+            customerConfirmationAttempts: (prev.customerConfirmationAttempts || 0) + 1,
+            customerConfirmationLastAttemptAt: nowIso,
+            triggeredBy: `Customer confirmation retry by ${actorName}`,
+          }));
+          if (!confirmation.sent) {
+            if (isRetryableSmtpErrorCode(confirmation.errorCode) && updatedLog) {
+              scheduleCustomerConfirmationAutoRetry(
+                existingLog.id,
+                existingLog.payloadSnapshot,
+                websiteSettings,
+                (updatedLog.customerConfirmationAttempts || 1) - 1
+              );
+            }
+            res.status(502).json({
+              success: false,
+              error: confirmation.error || 'Customer confirmation was not accepted by the email provider.',
+              errorCode: confirmation.errorCode || 'smtp_send_failed',
+              retryable: isRetryableSmtpErrorCode(confirmation.errorCode),
+              log: updatedLog,
+              connectionStatus: getEmailConnectionStatus(websiteSettings),
+            });
+            return;
+          }
+          res.json({
+            success: true,
+            message: `Customer confirmation accepted for ${existingLog.payloadSnapshot.email}. No duplicate sales notification was sent.`,
+            messageId: confirmation.messageId,
+            log: updatedLog,
+            connectionStatus: getEmailConnectionStatus(websiteSettings),
+          });
+          return;
+        } finally {
+          customerConfirmationRetryInFlight.delete(existingLog.id);
+        }
+      }
       res.json({
         success: true,
         alreadySent: true,
@@ -6022,6 +6210,7 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
     let confirmationOutcome: { status: 'sent' | 'failed' | 'skipped'; errorCode?: string } = {
       status: 'skipped',
     };
+    let confirmationMessageId: string | undefined;
     if (sendResult.sent && existingLog.payloadSnapshot.email) {
       try {
         const confirmation = await sendInquiryCustomerConfirmationEmail({
@@ -6032,6 +6221,7 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
           status: confirmation.sent ? 'sent' : 'failed',
           errorCode: confirmation.sent ? undefined : confirmation.errorCode,
         };
+        confirmationMessageId = confirmation.messageId;
       } catch {
         confirmationOutcome = { status: 'failed', errorCode: 'smtp_dispatch_exception' };
       }
@@ -6044,6 +6234,7 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
       status: sendResult.sent ? 'sent' : 'failed',
       provider: sendResult.provider,
       messageId: sendResult.messageId || prev.messageId,
+      errorCode: sendResult.sent ? undefined : sendResult.errorCode,
       error: sendResult.sent ? undefined : sendResult.error,
       attempts: (prev.attempts || 0) + 1,
       lastAttemptAt: nowIso,
@@ -6055,6 +6246,15 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
       customerConfirmationErrorCode: sendResult.sent
         ? confirmationOutcome.errorCode
         : prev.customerConfirmationErrorCode,
+      customerConfirmationMessageId: sendResult.sent
+        ? confirmationMessageId
+        : prev.customerConfirmationMessageId,
+      customerConfirmationAttempts: sendResult.sent && existingLog.payloadSnapshot?.email
+        ? (prev.customerConfirmationAttempts || 0) + 1
+        : prev.customerConfirmationAttempts,
+      customerConfirmationLastAttemptAt: sendResult.sent && existingLog.payloadSnapshot?.email
+        ? nowIso
+        : prev.customerConfirmationLastAttemptAt,
     }));
 
     const connectionStatus = getEmailConnectionStatus(websiteSettings);
@@ -6068,6 +6268,19 @@ app.post('/api/admin/contact-inquiry-email/logs/:logId/retry', requireAdminAuth,
         connectionStatus,
       });
       return;
+    }
+
+    if (
+      confirmationOutcome.status === 'failed' &&
+      isRetryableSmtpErrorCode(confirmationOutcome.errorCode) &&
+      updatedLog
+    ) {
+      scheduleCustomerConfirmationAutoRetry(
+        existingLog.id,
+        existingLog.payloadSnapshot,
+        websiteSettings,
+        (updatedLog.customerConfirmationAttempts || 1) - 1
+      );
     }
 
     res.json({
@@ -9829,10 +10042,33 @@ async function startServer() {
       if (!emailSettings.enabled) return;
       const failedLogs = db
         .getInquiryEmailLogs(60)
-        .filter((l) => l.status === 'failed' && l.payloadSnapshot && !l.isTest)
+        .filter(
+          (l) =>
+            l.status === 'failed' &&
+            l.payloadSnapshot &&
+            !l.isTest &&
+            isRetryableSmtpErrorCode(l.errorCode) &&
+            l.attempts < 3
+        )
         .slice(0, 25);
-      if (failedLogs.length === 0) return;
-      console.info(`[InquiryEmail] Startup recovery: retrying ${failedLogs.length} failed enquiry email(s)`);
+      const failedCustomerCopies = db
+        .getInquiryEmailLogs(60)
+        .filter(
+          (l) =>
+            l.status === 'sent' &&
+            (l.customerConfirmationStatus === 'failed' ||
+              l.customerConfirmationStatus === 'pending') &&
+            l.payloadSnapshot?.email &&
+            !l.isTest &&
+            (l.customerConfirmationStatus === 'pending' ||
+              isRetryableSmtpErrorCode(l.customerConfirmationErrorCode)) &&
+            (l.customerConfirmationAttempts || 0) < 3
+        )
+        .slice(0, 25);
+      if (failedLogs.length === 0 && failedCustomerCopies.length === 0) return;
+      console.info(
+        `[InquiryEmail] Startup recovery: retrying ${failedLogs.length} sales notification(s) and ${failedCustomerCopies.length} customer confirmation(s)`
+      );
       for (const log of failedLogs) {
         const fresh = db.getInquiryEmailLogById(log.id);
         if (!fresh || fresh.status === 'sent') continue; // never double-send
@@ -9850,14 +10086,93 @@ async function startServer() {
           status: result.sent ? 'sent' : 'failed',
           provider: result.provider,
           messageId: result.messageId || prev.messageId,
+          errorCode: result.sent ? undefined : result.errorCode,
           error: result.sent ? undefined : result.error,
           attempts: (prev.attempts || 1) + 1,
           lastAttemptAt: nowIso,
           sentAt: result.sent ? nowIso : prev.sentAt,
           triggeredBy: 'Startup recovery retry',
         }));
-        if (result.sent) console.info(`[InquiryEmail] Startup recovery delivered log=${log.id}`);
-        else console.warn(`[InquiryEmail] Startup recovery failed log=${log.id}: [${result.errorCode || 'smtp_send_failed'}] ${(result.error || '').slice(0, 160)}`);
+        if (result.sent) {
+          console.info(`[InquiryEmail] Startup recovery delivered log=${log.id}`);
+          if (log.payloadSnapshot?.email) {
+            const confirmation = await sendInquiryCustomerConfirmationEmail({
+              inquiry: log.payloadSnapshot,
+              settings,
+            });
+            const confirmationAt = new Date().toISOString();
+            const updated = await db.updateInquiryEmailLog(log.id, (prev) => ({
+              ...prev,
+              customerConfirmationStatus: confirmation.sent ? 'sent' : 'failed',
+              customerConfirmationErrorCode: confirmation.sent ? undefined : confirmation.errorCode,
+              customerConfirmationMessageId: confirmation.sent
+                ? confirmation.messageId
+                : prev.customerConfirmationMessageId,
+              customerConfirmationAttempts: (prev.customerConfirmationAttempts || 0) + 1,
+              customerConfirmationLastAttemptAt: confirmationAt,
+            }));
+            if (
+              !confirmation.sent &&
+              updated &&
+              (updated.customerConfirmationAttempts || 0) < 3 &&
+              isRetryableSmtpErrorCode(confirmation.errorCode)
+            ) {
+              scheduleCustomerConfirmationAutoRetry(
+                log.id,
+                log.payloadSnapshot,
+                settings,
+                (updated.customerConfirmationAttempts || 1) - 1
+              );
+            }
+          }
+        } else {
+          console.warn(`[InquiryEmail] Startup recovery failed log=${log.id}: [${result.errorCode || 'smtp_send_failed'}] ${(result.error || '').slice(0, 160)}`);
+          const latest = db.getInquiryEmailLogById(log.id);
+          if (latest && latest.attempts < 3 && isRetryableSmtpErrorCode(result.errorCode)) {
+            scheduleInquiryEmailAutoRetry(log.id, log.payloadSnapshot!, recipient, settings, latest.attempts - 1);
+          }
+        }
+      }
+      for (const log of failedCustomerCopies) {
+        const fresh = db.getInquiryEmailLogById(log.id);
+        if (
+          !fresh ||
+          fresh.status !== 'sent' ||
+          customerConfirmationRetryInFlight.has(log.id) ||
+          (fresh.customerConfirmationStatus !== 'failed' &&
+            fresh.customerConfirmationStatus !== 'pending') ||
+          !fresh.payloadSnapshot?.email
+        ) {
+          continue;
+        }
+        const result = await sendInquiryCustomerConfirmationEmail({
+          inquiry: fresh.payloadSnapshot,
+          settings,
+        });
+        const nowIso = new Date().toISOString();
+        const updated = await db.updateInquiryEmailLog(log.id, (prev) => ({
+          ...prev,
+          customerConfirmationStatus: result.sent ? 'sent' : 'failed',
+          customerConfirmationErrorCode: result.sent ? undefined : result.errorCode,
+          customerConfirmationMessageId: result.sent ? result.messageId : prev.customerConfirmationMessageId,
+          customerConfirmationAttempts: (prev.customerConfirmationAttempts || 0) + 1,
+          customerConfirmationLastAttemptAt: nowIso,
+        }));
+        if (result.sent) {
+          console.info(`[InquiryEmail] Startup recovery delivered customer confirmation log=${log.id}`);
+        } else {
+          console.warn(
+            `[InquiryEmail] Startup recovery customer confirmation failed log=${log.id} code=${result.errorCode || 'smtp_send_failed'}`
+          );
+          if (updated && (updated.customerConfirmationAttempts || 0) < 3 && isRetryableSmtpErrorCode(result.errorCode)) {
+            scheduleCustomerConfirmationAutoRetry(
+              log.id,
+              fresh.payloadSnapshot,
+              settings,
+              (updated.customerConfirmationAttempts || 1) - 1
+            );
+          }
+        }
       }
     } catch (e: any) {
       console.warn('[InquiryEmail] Startup recovery skipped:', e?.message || e);

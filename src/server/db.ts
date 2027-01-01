@@ -305,6 +305,10 @@ import {
   RecordLinkSummary,
 } from '../utils/recordManagement.ts';
 import { isValidOrderStatus } from '../utils/orderStatus.ts';
+import {
+  getCustomerOrderDeleteBlockReason as getCustomerOrderDeleteBlockReasonPolicy,
+  isCustomerOrderOwner,
+} from '../utils/customerOrderDeletion.ts';
 import { orderRealtimeHub } from './orderRealtime.ts';
 import { sendOrderStatusEmail, sendSmtpMail, resolveSmtpConfig, resolveSmtpFromAddress } from './emailService.ts';
 import { UserProfileService } from './userProfileService.ts';
@@ -386,7 +390,9 @@ import {
   computeProductReviewSummary,
   filterPublicBrands,
   filterPublicProductReviews,
+  hasActiveTrustedBrandName,
   isValidReviewRating,
+  placeTrustedBrandAtOrder,
   sanitizeBrandLogoUrl,
   sanitizeTrustedBrandsDisplaySettings,
   sortTrustedBrands,
@@ -4084,6 +4090,7 @@ class PersistentDatabase {
       openLeads,
       activeQuotations,
       totalProducts: this.data.products.length,
+      totalCustomers: this.data.customers.length,
     };
   }
 
@@ -10472,18 +10479,20 @@ class PersistentDatabase {
     if (!validation.valid) throw new Error(validation.errors[0] || 'Invalid brand input.');
     const now = new Date().toISOString();
     const list = this.data.trustedBrands || [];
-    const dup = list.find(
-      (b) => !b.archived && b.name.trim().toLowerCase() === String(input.name).trim().toLowerCase()
-    );
-    if (dup) throw new Error('A brand with this name already exists.');
+    if (hasActiveTrustedBrandName(list, String(input.name))) {
+      throw new Error('A brand with this name already exists.');
+    }
+    const hasRequestedOrder =
+      input.displayOrder !== undefined &&
+      input.displayOrder !== null &&
+      String(input.displayOrder).trim() !== '';
+    const requestedOrder = hasRequestedOrder ? Number(input.displayOrder) : list.length + 1;
     const brand: TrustedBrand = {
       id: `brand-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       name: String(input.name).trim(),
       logoUrl: sanitizeBrandLogoUrl(input.logoUrl) || '',
       websiteUrl: input.websiteUrl ? String(input.websiteUrl).trim().slice(0, 500) : undefined,
-      displayOrder: Number.isFinite(Number(input.displayOrder))
-        ? Number(input.displayOrder)
-        : list.length + 1,
+      displayOrder: requestedOrder,
       status: input.status === 'Published' ? 'Published' : 'Draft',
       archived: false,
       createdAt: now,
@@ -10491,10 +10500,10 @@ class PersistentDatabase {
       updatedAt: now,
       updatedBy: actorName,
     };
-    this.data.trustedBrands = sortTrustedBrands([...list, brand]);
+    this.data.trustedBrands = placeTrustedBrandAtOrder(list, brand, requestedOrder);
     await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRAND_CREATED', 'TrustedBrand', brand.id, `Created brand ${brand.name}`);
     await this.persist();
-    return brand;
+    return this.data.trustedBrands.find((item) => item.id === brand.id)!;
   }
 
   public async updateTrustedBrand(
@@ -10511,22 +10520,37 @@ class PersistentDatabase {
     const merged = { ...prev, ...input };
     const validation = validateBrandInput(merged);
     if (!validation.valid) throw new Error(validation.errors[0] || 'Invalid brand input.');
+    if (hasActiveTrustedBrandName(list, String(merged.name || ''), id)) {
+      throw new Error('A brand with this name already exists.');
+    }
+    const hasRequestedOrder =
+      input.displayOrder !== undefined &&
+      input.displayOrder !== null &&
+      String(input.displayOrder).trim() !== '';
     const now = new Date().toISOString();
     const updated: TrustedBrand = {
       ...prev,
       name: String(merged.name || prev.name).trim(),
       logoUrl: sanitizeBrandLogoUrl(merged.logoUrl) || prev.logoUrl,
       websiteUrl: input.websiteUrl !== undefined ? (input.websiteUrl ? String(input.websiteUrl).trim().slice(0, 500) : undefined) : prev.websiteUrl,
-      displayOrder: Number.isFinite(Number(input.displayOrder)) ? Number(input.displayOrder) : prev.displayOrder,
+      displayOrder: hasRequestedOrder ? Number(input.displayOrder) : prev.displayOrder,
       status: input.status === 'Draft' ? 'Draft' : input.status === 'Published' ? 'Published' : prev.status,
       updatedAt: now,
       updatedBy: actorName,
     };
-    list[idx] = updated;
-    this.data.trustedBrands = sortTrustedBrands(list);
-    await this.addAuditLog(actorName, actorRole, 'TRUSTED_BRAND_UPDATED', 'TrustedBrand', id, `Updated brand ${updated.name}`);
+    this.data.trustedBrands = placeTrustedBrandAtOrder(list, updated, updated.displayOrder);
+    const updatedStatus = updated.status !== prev.status;
+    const action = updatedStatus
+      ? updated.status === 'Published'
+        ? 'TRUSTED_BRAND_PUBLISHED'
+        : 'TRUSTED_BRAND_UNPUBLISHED'
+      : 'TRUSTED_BRAND_UPDATED';
+    const auditDetail = updatedStatus
+      ? `${updated.status === 'Published' ? 'Published' : 'Unpublished'} brand ${updated.name}`
+      : `Updated brand ${updated.name}`;
+    await this.addAuditLog(actorName, actorRole, action, 'TrustedBrand', id, auditDetail);
     await this.persist();
-    return updated;
+    return this.data.trustedBrands.find((item) => item.id === id)!;
   }
 
   public async deleteTrustedBrand(
@@ -17001,7 +17025,7 @@ class PersistentDatabase {
   ): Promise<{ orderId: string; orderNumber: string; hiddenForCustomerAt: string }> {
     const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
     if (!order) throw new Error('Order not found.');
-    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+    if (!isCustomerOrderOwner(order, customerEmail)) {
       throw new Error('Access denied for this order.');
     }
     const now = new Date().toISOString();
@@ -17047,7 +17071,7 @@ class PersistentDatabase {
   }> {
     const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
     if (!order) throw new Error('Order not found.');
-    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+    if (!isCustomerOrderOwner(order, customerEmail)) {
       throw new Error('Access denied for this order.');
     }
     const blockReason = this.getCustomerOrderDeleteBlockReason(order);
@@ -17113,43 +17137,7 @@ class PersistentDatabase {
    * or null when deletion is allowed. Shared by the DB mutation and the API route.
    */
   public getCustomerOrderDeleteBlockReason(order: Order): string | null {
-    if (order.customerDeletedAt) {
-      return `Order ${order.orderNumber} has already been deleted from your order history.`;
-    }
-    const status = String(order.orderStatus || '');
-    const completedStatuses = ['Dispatched', 'Delivered', 'Completed'];
-    if (
-      completedStatuses.includes(status) ||
-      order.deliveryStatus === 'Dispatched' ||
-      order.deliveryStatus === 'In Transit' ||
-      order.deliveryStatus === 'Delivered' ||
-      order.deliveryStatus === 'Delivery Confirmed' ||
-      !!order.deliveredAt ||
-      !!order.dispatchedAt ||
-      !!order.challanId ||
-      !!order.trackingNumber
-    ) {
-      return `Order ${order.orderNumber} has already been shipped or completed and cannot be deleted. Please contact our support team for any changes.`;
-    }
-    // Orders that are confirmed / processing / invoiced are part of the financial record.
-    if (
-      ['Confirmed', 'Processing'].includes(status) ||
-      !!order.invoiceId ||
-      !!order.invoiceNumber ||
-      order.paymentStatus === 'Approved'
-    ) {
-      return `Order ${order.orderNumber} is already confirmed / invoiced and cannot be deleted. Please contact our support team to cancel it instead.`;
-    }
-    // An order with money in review (payment proof submitted) is under verification.
-    if (
-      status === 'Payment Submitted' ||
-      status === 'Payment Under Review' ||
-      order.paymentStatus === 'Submitted' ||
-      order.paymentStatus === 'Under Review'
-    ) {
-      return `Order ${order.orderNumber} has a payment under verification and cannot be deleted right now. You can delete it once verification is completed or rejected, or contact support.`;
-    }
-    return null;
+    return getCustomerOrderDeleteBlockReasonPolicy(order);
   }
 
   public async restoreHiddenOrderForCustomer(
@@ -17159,7 +17147,7 @@ class PersistentDatabase {
   ): Promise<{ orderId: string; orderNumber: string }> {
     const order = this.data.orders.find((o) => o.id === orderId || o.orderNumber === orderId);
     if (!order) throw new Error('Order not found.');
-    if (String(order.customer?.email || '').toLowerCase() !== String(customerEmail || '').toLowerCase()) {
+    if (!isCustomerOrderOwner(order, customerEmail)) {
       throw new Error('Access denied for this order.');
     }
     delete order.hiddenForCustomerAt;

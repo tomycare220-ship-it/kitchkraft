@@ -10,12 +10,15 @@ import {
   computeProductReviewSummary,
   filterPublicBrands,
   filterPublicProductReviews,
+  hasActiveTrustedBrandName,
   isValidReviewRating,
+  placeTrustedBrandAtOrder,
   sanitizeBrandLogoUrl,
   sanitizeReviewImageUrl,
   sanitizeSvgMarkup,
   sanitizeTrustedBrandsDisplaySettings,
   sortTrustedBrands,
+  validateBrandLogoFile,
   validateBrandInput,
   validateProductReviewInput,
 } from './brandsAndReviews.ts';
@@ -87,14 +90,42 @@ test('sanitizeSvgMarkup strips scripts, handlers and external references', () =>
   assert.ok(/<svg/i.test(clean));
 });
 
-test('sanitizeSvgMarkup keeps legitimate svgs that start with an XML declaration or doctype', () => {
+test('sanitizeSvgMarkup keeps XML declarations but rejects external entity declarations', () => {
   assert.ok(/<svg/i.test(sanitizeSvgMarkup('<?xml version="1.0"?><svg viewBox="0 0 10 10"></svg>')));
-  assert.ok(/<svg/i.test(sanitizeSvgMarkup('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"><svg></svg>')));
+  assert.equal(sanitizeSvgMarkup('<!DOCTYPE svg [<!ENTITY x SYSTEM "https://evil.example/x">]><svg>&x;</svg>'), '');
 });
 
 test('sanitizeSvgMarkup rejects non-svg input', () => {
   assert.equal(sanitizeSvgMarkup('hello world'), '');
   assert.equal(sanitizeSvgMarkup(''), '');
+  assert.equal(sanitizeSvgMarkup('<svg><script>run()</svg>'), '');
+});
+
+test('sanitizeSvgMarkup removes CSS imports, unsafe URL references, and active content', () => {
+  const clean = sanitizeSvgMarkup(
+    '<svg xmlns="http://www.w3.org/2000/svg" style="fill:red; background:url(https://evil.example/x)">' +
+      '<style>@import url(https://evil.example/x);</style>' +
+      '<rect style="fill:url(#safe);color:red" onclick="run()" />' +
+      '<image href="data:image/svg+xml,<svg onload=\'run()\'/>" />' +
+      '</svg>'
+  );
+  assert.ok(!/@import|https:\/\/evil\.example|data:image|onclick|onload/i.test(clean));
+  assert.ok(/fill:url\(#safe\)/i.test(clean));
+  assert.ok(!/<style/i.test(clean));
+});
+
+test('brand logo uploads validate formats, signatures, size and sanitize SVG', () => {
+  const gif = validateBrandLogoFile('logo.gif', new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]));
+  assert.equal(gif.extension, '.gif');
+  assert.throws(() => validateBrandLogoFile('logo.gif', new Uint8Array([1, 2, 3])));
+  assert.throws(() => validateBrandLogoFile('logo.png', new Uint8Array([1, 2, 3])));
+  assert.throws(() => validateBrandLogoFile('logo.exe', new Uint8Array([1])));
+  assert.throws(() => validateBrandLogoFile('large.gif', new Uint8Array(3 * 1024 * 1024 + 1)));
+
+  const svg = new TextEncoder().encode('<svg onload="run()"><script>run()</script><rect /></svg>');
+  const sanitized = validateBrandLogoFile('logo.svg', svg);
+  assert.equal(sanitized.extension, '.svg');
+  assert.ok(!/onload|<script/i.test(new TextDecoder().decode(sanitized.data)));
 });
 
 test('sanitizeBrandLogoUrl only accepts safe url shapes', () => {
@@ -109,6 +140,8 @@ test('validateBrandInput requires a name and a valid logo', () => {
   assert.equal(validateBrandInput({ name: 'A', logoUrl: '' }).valid, false);
   assert.equal(validateBrandInput({ name: 'AB', logoUrl: 'data:image/png;base64,xxx' }).valid, false);
   assert.equal(validateBrandInput({ name: 'AB', logoUrl: '/api/uploads/website/x.png' }).valid, true);
+  assert.equal(validateBrandInput({ name: 'AB', logoUrl: '/api/uploads/website/x.png', displayOrder: 0 }).valid, false);
+  assert.equal(validateBrandInput({ name: 'AB', logoUrl: '/api/uploads/website/x.png', displayOrder: 2 }).valid, true);
 });
 
 test('filterPublicBrands returns only published, non-archived brands sorted by display order', () => {
@@ -129,6 +162,24 @@ test('sortTrustedBrands falls back to updatedAt descending when order ties', () 
     brand({ id: 'new', displayOrder: 1, updatedAt: '2026-06-01T00:00:00.000Z' }),
   ]);
   assert.deepEqual(sorted.map((b) => b.id), ['new', 'old']);
+});
+
+test('trusted brand names are unique and display-order changes keep positions contiguous', () => {
+  const brands = [
+    brand({ id: 'one', name: 'Acme', displayOrder: 1 }),
+    brand({ id: 'two', name: 'Other', displayOrder: 2 }),
+    brand({ id: 'archived', name: 'Old', archived: true, displayOrder: 3 }),
+  ];
+  assert.equal(hasActiveTrustedBrandName(brands, ' acme '), true);
+  assert.equal(hasActiveTrustedBrandName(brands, 'Acme', 'one'), false);
+  assert.equal(hasActiveTrustedBrandName(brands, 'Old'), false);
+
+  const moved = placeTrustedBrandAtOrder(brands, { ...brands[1], displayOrder: 1 }, 1);
+  assert.deepEqual(moved.map((item) => [item.id, item.displayOrder]), [
+    ['two', 1],
+    ['one', 2],
+    ['archived', 3],
+  ]);
 });
 
 test('review constants and rating validation', () => {

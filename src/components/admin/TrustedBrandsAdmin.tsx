@@ -22,11 +22,13 @@ export const TrustedBrandsAdmin: React.FC = () => {
   const [settings, setSettings] = useState<TrustedBrandsDisplaySettings>(DEFAULT_TRUSTED_BRANDS_DISPLAY_SETTINGS);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  const [editing, setEditing] = useState<{ id?: string; name: string; logoUrl: string; websiteUrl: string; status: 'Published' | 'Draft' } | null>(null);
+  const [editing, setEditing] = useState<{ id?: string; name: string; logoUrl: string; websiteUrl: string; displayOrder: string; status: 'Published' | 'Draft' } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TrustedBrand | null>(null);
+  const [viewing, setViewing] = useState<TrustedBrand | null>(null);
   const [showPreview, setShowPreview] = useState(false);
 
   const load = useCallback(async () => {
@@ -78,6 +80,7 @@ export const TrustedBrandsAdmin: React.FC = () => {
           name: editing.name,
           logoUrl: editing.logoUrl,
           websiteUrl: editing.websiteUrl,
+          displayOrder: editing.displayOrder.trim() ? Number(editing.displayOrder) : undefined,
           status: editing.status,
         });
       } else {
@@ -85,6 +88,7 @@ export const TrustedBrandsAdmin: React.FC = () => {
           name: editing.name,
           logoUrl: editing.logoUrl,
           websiteUrl: editing.websiteUrl,
+          displayOrder: editing.displayOrder.trim() ? Number(editing.displayOrder) : undefined,
           status: editing.status,
         });
       }
@@ -108,7 +112,8 @@ export const TrustedBrandsAdmin: React.FC = () => {
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
     try {
       await api.deleteTrustedBrand(deleteTarget.id);
       setDeleteTarget(null);
@@ -116,6 +121,8 @@ export const TrustedBrandsAdmin: React.FC = () => {
       await load();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Could not delete brand.' });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -155,7 +162,7 @@ export const TrustedBrandsAdmin: React.FC = () => {
         <div>
           <h2 className="text-lg font-extrabold text-slate-950 flex items-center gap-2">
             <ImageIcon className="w-5 h-5 text-[#0F294D]" />
-            <span>Trusted Brands Manager</span>
+            <span>Trusted by Leading Brands</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Manage the “Trusted by Leading Brands” logo slider shown on the Home page below Client Testimonials. Only add brands whose logos are genuinely supplied/authorized by Kitchkraft.
@@ -180,7 +187,7 @@ export const TrustedBrandsAdmin: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setEditing({ name: '', logoUrl: '', websiteUrl: '', status: 'Published' })}
+            onClick={() => setEditing({ name: '', logoUrl: '', websiteUrl: '', displayOrder: '', status: 'Published' })}
             className="px-4 py-2 rounded-xl bg-[#0F294D] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -283,7 +290,8 @@ export const TrustedBrandsAdmin: React.FC = () => {
                       <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${b.status === 'Published' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{b.status}</span>
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      <button type="button" onClick={() => setEditing({ id: b.id, name: b.name, logoUrl: b.logoUrl, websiteUrl: b.websiteUrl || '', status: b.status })} className="px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded text-[11px] font-semibold cursor-pointer">Edit</button>
+                      <button type="button" onClick={() => setViewing(b)} className="px-2 py-1 bg-white border border-slate-200 hover:bg-slate-50 rounded text-[11px] font-semibold cursor-pointer">View</button>
+                      <button type="button" onClick={() => setEditing({ id: b.id, name: b.name, logoUrl: b.logoUrl, websiteUrl: b.websiteUrl || '', displayOrder: String(b.displayOrder), status: b.status })} className="ml-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded text-[11px] font-semibold cursor-pointer">Edit</button>
                       <button type="button" onClick={() => void handleToggleStatus(b)} className="ml-1 px-2 py-1 bg-[#0F294D] text-white rounded text-[11px] font-semibold cursor-pointer">{b.status === 'Published' ? 'Unpublish' : 'Publish'}</button>
                       <button type="button" onClick={() => setDeleteTarget(b)} className="ml-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[11px] font-semibold cursor-pointer"><Trash2 className="w-3 h-3 inline" /></button>
                     </td>
@@ -308,7 +316,7 @@ export const TrustedBrandsAdmin: React.FC = () => {
               <input type="text" required value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Brand Logo * (PNG/SVG/WebP/JPG)</label>
+              <label className="block font-semibold text-slate-700 mb-1">Brand Logo * (PNG/JPG/WebP/GIF/SVG, max 3 MB)</label>
               <div className="flex items-center gap-3">
                 <div className="w-16 h-16 rounded-xl border border-slate-300 bg-slate-50 flex items-center justify-center p-1.5">
                   {editing.logoUrl ? <img src={editing.logoUrl} alt="Logo preview" className="max-w-full max-h-full object-contain" /> : <ImageIcon className="w-6 h-6 text-slate-300" />}
@@ -316,9 +324,22 @@ export const TrustedBrandsAdmin: React.FC = () => {
                 <label className="px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                   {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
                   {editing.logoUrl ? 'Replace Logo' : 'Upload Logo'}
-                  <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={(e) => { const f = e.target.files?.[0] || null; if (f) void handleUpload(f); e.target.value = ''; }} />
+                  <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" className="hidden" onChange={(e) => { const f = e.target.files?.[0] || null; if (f) void handleUpload(f); e.target.value = ''; }} />
                 </label>
               </div>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Display Order (optional)</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                inputMode="numeric"
+                value={editing.displayOrder}
+                onChange={(e) => setEditing({ ...editing, displayOrder: e.target.value })}
+                placeholder="Automatically place at the end"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Website URL (optional)</label>
@@ -349,8 +370,33 @@ export const TrustedBrandsAdmin: React.FC = () => {
             <h3 className="text-sm font-bold text-slate-950">Delete Brand</h3>
             <p className="text-slate-600">Delete brand <strong>{deleteTarget.name}</strong>? This removes the logo from the website. This cannot be undone.</p>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDeleteTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg font-bold cursor-pointer">Cancel</button>
-              <button type="button" onClick={() => void handleDelete()} className="px-4 py-2 bg-rose-600 text-white font-bold rounded-lg cursor-pointer">Delete Brand</button>
+              <button type="button" disabled={deleting} onClick={() => setDeleteTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg font-bold cursor-pointer disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={deleting} onClick={() => void handleDelete()} className="px-4 py-2 bg-rose-600 text-white font-bold rounded-lg cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50">
+                {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {deleting ? 'Deleting...' : 'Delete Brand'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {viewing && (
+        <div className="fixed inset-0 z-[68] bg-slate-950/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" onClick={() => setViewing(null)}>
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-950">Brand Details</h3>
+              <button type="button" onClick={() => setViewing(null)} aria-label="Close brand details" className="text-slate-400 hover:text-slate-800 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="mx-auto w-24 h-24 rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-center">
+              <img src={viewing.logoUrl} alt={`${viewing.name} logo`} className="max-w-full max-h-full object-contain" />
+            </div>
+            <dl className="space-y-2">
+              <div className="flex justify-between gap-3"><dt className="text-slate-500">Brand</dt><dd className="font-semibold text-slate-900 text-right">{viewing.name}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-slate-500">Display order</dt><dd className="font-semibold text-slate-900">{viewing.displayOrder}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-slate-500">Status</dt><dd className="font-semibold text-slate-900">{viewing.status}</dd></div>
+              {viewing.websiteUrl && <div className="flex justify-between gap-3"><dt className="text-slate-500">Website</dt><dd className="font-semibold text-slate-900 break-all text-right">{viewing.websiteUrl}</dd></div>}
+            </dl>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => { setViewing(null); setEditing({ id: viewing.id, name: viewing.name, logoUrl: viewing.logoUrl, websiteUrl: viewing.websiteUrl || '', displayOrder: String(viewing.displayOrder), status: viewing.status }); }} className="px-4 py-2 bg-[#0F294D] text-white font-bold rounded-lg cursor-pointer">Edit Brand</button>
             </div>
           </div>
         </div>
