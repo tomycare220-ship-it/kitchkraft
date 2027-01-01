@@ -183,15 +183,6 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
     return sanitizeCinematicMediaUrl(currentItem.desktopVideo?.url);
   }, [currentItem, isMobileViewport]);
 
-  const configuredPosterUrl = sanitizeCinematicMediaUrl(
-    currentItem?.posterUrl || resolved.resolvedPosterUrl
-  );
-  const mobileHomePosterUrl =
-    pageKey === 'home' && isMobileViewport
-      ? '/images/cinematic/kitchkraft-home-hero-mobile.jpg'
-      : '';
-  const currentPosterUrl = mobileHomePosterUrl || configuredPosterUrl;
-
   // When an optimized WebM sibling exists next to the MP4 (same URL with a .webm
   // extension), offer it as the first source so browsers that support VP9 pick the
   // smaller, faster-to-start file. The MP4 stays the universal fallback.
@@ -380,44 +371,11 @@ export const CinematicHeroVideoLayer: React.FC<CinematicHeroVideoLayerProps> = (
       aria-hidden="true"
       className={`pointer-events-none absolute inset-0 z-0 overflow-hidden select-none bg-[#0B162C] ${className}`}
     >
-      {/* Fallback Poster Backdrop — only shown while the video has no decoded frame yet,
-          or when the video cannot play (very slow connection / autoplay blocked / no video).
-          Once the video is ready it is the only visible layer (no static image first). */}
-      {currentPosterUrl && !(showVideoTag && videoReady) && (
-        <img
-          src={currentPosterUrl}
-          alt=""
-          onError={(event) => {
-            const image = event.currentTarget;
-            if (image.dataset.fallbackApplied) {
-              image.hidden = true;
-              return;
-            }
-            image.dataset.fallbackApplied = '1';
-            if (mobileHomePosterUrl && configuredPosterUrl) {
-              image.src = configuredPosterUrl;
-              return;
-            }
-            image.hidden = true;
-          }}
-          loading="eager"
-          decoding="async"
-          fetchPriority={pageKey === 'home' ? 'high' : 'auto'}
-          className="absolute inset-0 h-full w-full"
-          style={{
-            objectFit: display.objectFit || 'cover',
-            objectPosition,
-            filter: filterStyle,
-          }}
-        />
-      )}
-
       {/* Hardware-Accelerated Streaming Background Video */}
       {showVideoTag && (
         <video
           ref={videoRef}
           key={`${currentItem.id}:${currentVideoUrl}`}
-          poster={currentPosterUrl || undefined}
           autoPlay={display.autoplay}
           muted={Boolean(display.autoplay || display.muted)}
           loop={display.loop && display.endTimeSec === null}
