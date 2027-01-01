@@ -2590,6 +2590,21 @@ export const api = {
     return res.json();
   },
 
+  async getReviewEligibility(productId: string): Promise<{
+    eligible: boolean;
+    orderId?: string;
+    orderNumber?: string;
+    orderItemId?: string;
+    deliveryConfirmedAt?: string;
+  }> {
+    const res = await fetch(`/api/customer/products/${encodeURIComponent(productId)}/review-eligibility`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to verify review eligibility');
+    return data;
+  },
+
   async getReviewSummaries(productIds: string[]): Promise<Record<string, { averageRating: number; reviewCount: number }>> {
     const res = await fetch('/api/products/review-summaries', {
       method: 'POST',
@@ -2663,8 +2678,8 @@ export const api = {
 
   async moderateProductReview(
     reviewId: string,
-    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond',
-    payload: { reason?: string; responseText?: string } = {}
+    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond' | 'edit',
+    payload: { reason?: string; responseText?: string; rating?: number; title?: string; reviewText?: string } = {}
   ): Promise<ProductReview> {
     const res = await fetch(`/api/admin/product-reviews/${encodeURIComponent(reviewId)}/${action}`, {
       method: 'POST',

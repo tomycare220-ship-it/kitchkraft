@@ -4155,6 +4155,20 @@ app.get('/api/products/:productId/reviews', (req, res) => {
   }
 });
 
+// Customer: server-authoritative post-delivery review eligibility for one product
+app.get('/api/customer/products/:productId/review-eligibility', requireAuthenticatedUser, (req, res) => {
+  try {
+    const session = (req as any).authSession;
+    if (!session || session.role !== 'customer') {
+      res.status(403).json({ error: 'Customer login required.' });
+      return;
+    }
+    res.json(db.getCustomerDeliveryEligibility(session.userId, String(req.params.productId || '')));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to verify review eligibility.' });
+  }
+});
+
 // Public summaries for a batch of product ids (product catalog star display)
 app.post('/api/products/review-summaries', (req, res) => {
   try {
@@ -4263,7 +4277,7 @@ app.post('/api/admin/product-reviews/:id/:action', requireAuthenticatedUser, asy
     const isSuper = session?.role === 'super_admin' || session?.role === 'admin';
     const canModerate = isSuper || hasEmployeePermission(session, 'testimonials.manage');
     const canRespond = canModerate || session?.role === 'sales_manager' || hasEmployeePermission(session, 'orders.manage');
-    const allowed = ['publish', 'reject', 'hide', 'unhide', 'report', 'delete', 'restore', 'respond'];
+    const allowed = ['publish', 'reject', 'hide', 'unhide', 'report', 'delete', 'restore', 'respond', 'edit'];
     if (!allowed.includes(action)) {
       res.status(400).json({ error: 'Invalid review action.' });
       return;
@@ -4284,7 +4298,13 @@ app.post('/api/admin/product-reviews/:id/:action', requireAuthenticatedUser, asy
     const review = await db.moderateProductReview(
       String(req.params.id),
       action as any,
-      { reason: req.body?.reason, responseText: req.body?.responseText },
+      {
+        reason: req.body?.reason,
+        responseText: req.body?.responseText,
+        rating: req.body?.rating,
+        title: req.body?.title,
+        reviewText: req.body?.reviewText,
+      },
       session?.name || 'Super Admin',
       session?.role || 'super_admin'
     );

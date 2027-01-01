@@ -10642,16 +10642,58 @@ class PersistentDatabase {
     return out;
   }
 
-  private isCustomerVerifiedPurchaseForProduct(customerEmail: string, productId: string): { verified: boolean; orderId?: string } {
-    const emailLc = String(customerEmail || '').toLowerCase();
-    const orders = this.data.orders || [];
-    for (const o of orders) {
-      if (String(o.customer?.email || '').toLowerCase() !== emailLc) continue;
-      const items = (o.items || []) as Array<{ productId?: string; productName?: string }>;
-      const matched = items.find((it) => String(it.productId || '') === productId);
-      if (matched) return { verified: true, orderId: o.id };
+  public getCustomerDeliveryEligibility(customerId: string, productId: string): {
+    eligible: boolean;
+    orderId?: string;
+    orderNumber?: string;
+    orderItemId?: string;
+    deliveryConfirmedAt?: string;
+  } {
+    const customer = (this.data.customers || []).find((c) => c.id === customerId);
+    if (!customer) return { eligible: false };
+    const emailLc = String(customer.email || '').trim().toLowerCase();
+    for (const order of this.data.orders || []) {
+      if (String(order.customer?.email || '').trim().toLowerCase() !== emailLc) continue;
+      const deliveredHistory = (order.statusHistory || []).find((h: any) =>
+        h.status === 'Delivered' && h.updatedAt
+      );
+      const deliveredAt = order.deliveredAt || deliveredHistory?.updatedAt;
+      const isDelivered =
+        !!deliveredAt &&
+        (order.orderStatus === 'Delivered' ||
+          order.deliveryStatus === 'Delivered' ||
+          order.deliveryStatus === 'Delivery Confirmed');
+      if (!isDelivered) continue;
+      const itemIndex = (order.items || []).findIndex((it: any) => String(it.productId || '') === productId);
+      if (itemIndex >= 0) {
+        const itemId = `${order.id}:item:${itemIndex + 1}`;
+        return {
+          eligible: true,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          orderItemId: itemId,
+          deliveryConfirmedAt: deliveredAt,
+        };
+      }
     }
-    return { verified: false };
+    return { eligible: false };
+  }
+
+  private isCustomerVerifiedPurchaseForProduct(customerId: string, productId: string): {
+    verified: boolean;
+    orderId?: string;
+    orderItemId?: string;
+    deliveryConfirmedAt?: string;
+  } {
+    const eligibility = this.getCustomerDeliveryEligibility(customerId, productId);
+    return eligibility.eligible
+      ? {
+          verified: true,
+          orderId: eligibility.orderId,
+          orderItemId: eligibility.orderItemId,
+          deliveryConfirmedAt: eligibility.deliveryConfirmedAt,
+        }
+      : { verified: false };
   }
 
   public async submitProductReview(
@@ -10668,9 +10710,21 @@ class PersistentDatabase {
     if (!validation.valid) return { success: false, error: validation.errors[0] };
 
     const list = this.data.productReviews || [];
-    // Duplicate prevention: one active (non-deleted/non-rejected) review per customer per product
+    const purchase = this.isCustomerVerifiedPurchaseForProduct(customer.id, product.id);
+    if (!purchase.verified || !purchase.orderId || !purchase.orderItemId || !purchase.deliveryConfirmedAt) {
+      return {
+        success: false,
+        error: 'A review is available only after this product is confirmed delivered to your account.',
+      };
+    }
+
+    // Duplicate prevention: one active review per delivered product/order
     const existing = list.find(
-      (r) => r.productId === product.id && r.customerId === customer.id && !r.deleted && r.status !== 'Rejected'
+      (r) => r.productId === product.id &&
+        r.customerId === customer.id &&
+        r.orderId === purchase.orderId &&
+        r.orderItemId === purchase.orderItemId &&
+        !r.deleted
     );
     if (existing) {
       return { success: false, error: 'You have already submitted a review for this product. You can edit your existing review instead.' };
@@ -10686,7 +10740,6 @@ class PersistentDatabase {
       }))
       .filter((img) => /^(\/api\/uploads\/|https?:\/\/)/i.test(img.url));
 
-    const purchase = this.isCustomerVerifiedPurchaseForProduct(customer.email, product.id);
     const now = new Date().toISOString();
     const review: ProductReview = {
       id: `rev-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -10702,6 +10755,9 @@ class PersistentDatabase {
       images,
       verifiedPurchase: purchase.verified,
       orderId: purchase.orderId,
+      orderItemId: purchase.orderItemId,
+      deliveryConfirmedAt: purchase.deliveryConfirmedAt,
+      deliveryVerificationReference: `${purchase.orderId}:${purchase.orderItemId}:delivered`,
       status: 'Pending Review',
       moderationHistory: [
         {
@@ -10839,8 +10895,8 @@ class PersistentDatabase {
 
   public async moderateProductReview(
     reviewId: string,
-    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond',
-    payload: { reason?: string; responseText?: string },
+    action: 'publish' | 'reject' | 'hide' | 'unhide' | 'report' | 'delete' | 'restore' | 'respond' | 'edit',
+    payload: { reason?: string; responseText?: string; rating?: number; title?: string; reviewText?: string },
     actorName = 'Super Admin',
     actorRole = 'super_admin'
   ): Promise<ProductReview> {
@@ -10864,9 +10920,56 @@ class PersistentDatabase {
       review.deletedReason = undefined;
       review.status = 'Pending Review';
       this.appendReviewHistory(review, { action: 'Restored', by: actorName, role: actorRole, reason });
+    } else if (action === 'edit') {
+      const editReason = String(payload.reason || '').trim();
+      if (editReason.length < 3) throw new Error('A reason is required for Admin review edits.');
+      const nextRating = payload.rating === undefined ? review.rating : Number(payload.rating);
+      if (!Number.isInteger(nextRating) || nextRating < 1 || nextRating > 5) {
+        throw new Error('Rating must be an integer from 1 to 5.');
+      }
+      const nextTitle = payload.title === undefined ? (review.title || '') : String(payload.title).trim().slice(0, PRODUCT_REVIEW_TITLE_MAX);
+      const nextText = payload.reviewText === undefined ? review.reviewText : String(payload.reviewText).trim();
+      const validation = validateProductReviewInput({ rating: nextRating, title: nextTitle, reviewText: nextText });
+      if (!validation.valid) throw new Error(validation.errors[0]);
+      const fieldsChanged: string[] = [];
+      if (nextRating !== review.rating) fieldsChanged.push('rating');
+      if (nextTitle !== (review.title || '')) fieldsChanged.push('title');
+      if (nextText !== review.reviewText) fieldsChanged.push('reviewText');
+      if (fieldsChanged.length === 0) throw new Error('No review fields were changed.');
+
+      const now = new Date().toISOString();
+      review.versionHistory = [
+        ...(review.versionHistory || []),
+        {
+          at: now,
+          by: actorName,
+          role: actorRole,
+          reason: editReason,
+          fieldsChanged,
+          ratingBefore: review.rating,
+          ratingAfter: nextRating,
+          titleBefore: review.title,
+          titleAfter: nextTitle || undefined,
+          reviewTextBefore: review.reviewText,
+          reviewTextAfter: nextText,
+        },
+      ];
+      review.rating = nextRating;
+      review.title = nextTitle || undefined;
+      review.reviewText = nextText;
+      review.status = 'Pending Review';
+      review.moderationReason = `Moderated edit: ${editReason}`;
+      this.appendReviewHistory(review, {
+        action: 'Edited by Admin',
+        by: actorName,
+        role: actorRole,
+        reason: editReason,
+        detail: `Changed fields: ${fieldsChanged.join(', ')}`,
+      });
     } else if (action === 'publish') {
       review.status = 'Published';
       review.moderationReason = reason;
+      review.publishedAt = review.publishedAt || new Date().toISOString();
       this.appendReviewHistory(review, { action: 'Published', by: actorName, role: actorRole, reason });
     } else if (action === 'reject') {
       review.status = 'Rejected';

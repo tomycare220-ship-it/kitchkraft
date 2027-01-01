@@ -63,6 +63,9 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [reviewEligible, setReviewEligible] = useState(false);
+  const [eligibilityLoading, setEligibilityLoading] = useState(false);
+  const [ownReview, setOwnReview] = useState<ProductReview | null>(null);
 
   const isCustomer = currentUser?.role === "customer";
 
@@ -85,13 +88,29 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
   }, [load]);
 
   useEffect(() => {
-    if (autoOpenForm && isCustomer) {
+    if (!isCustomer) {
+      setReviewEligible(false);
+      setOwnReview(null);
+      return;
+    }
+    setEligibilityLoading(true);
+    api.getReviewEligibility(productId)
+      .then((data) => setReviewEligible(data.eligible))
+      .catch(() => setReviewEligible(false))
+      .finally(() => setEligibilityLoading(false));
+    api.getMyProductReviews()
+      .then((items) => setOwnReview(items.find((item) => item.productId === productId && !item.deleted) || null))
+      .catch(() => setOwnReview(null));
+  }, [productId, isCustomer, currentUser?.id]);
+
+  useEffect(() => {
+    if (autoOpenForm && isCustomer && reviewEligible) {
       setFormOpen(true);
     } else if (autoOpenForm && !isCustomer) {
       onRequestLogin?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoOpenForm, isCustomer]);
+  }, [autoOpenForm, isCustomer, reviewEligible]);
 
   const sortedReviews = useMemo(() => {
     const copy = [...reviews];
@@ -102,13 +121,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
     return copy;
   }, [reviews, sort]);
 
-  const myReview = useMemo(
-    () =>
-      isCustomer
-        ? reviews.find((r) => r.customerId === currentUser?.id)
-        : undefined,
-    [reviews, isCustomer, currentUser],
-  );
+  const myReview = ownReview;
 
   const handleWriteReviewClick = () => {
     if (!isCustomer) {
@@ -269,15 +282,18 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          data-testid="write-product-review-btn"
-          onClick={handleWriteReviewClick}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B2D5C] hover:bg-[#082246] text-white text-xs font-bold cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          {myReview ? "Edit Your Review" : "Write a Product Review"}
-        </button>
+        {isCustomer && (reviewEligible || myReview) && (
+          <button
+            type="button"
+            data-testid="write-product-review-btn"
+            onClick={handleWriteReviewClick}
+            disabled={eligibilityLoading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B2D5C] hover:bg-[#082246] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {myReview ? "Edit Your Review" : "Write a Product Review"}
+          </button>
+        )}
       </div>
 
       {successMsg && (

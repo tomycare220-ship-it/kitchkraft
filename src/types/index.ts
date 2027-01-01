@@ -1826,6 +1826,23 @@ export interface ProductReview {
   /** Verified Purchase is ONLY set server-side after order verification */
   verifiedPurchase: boolean;
   orderId?: string;
+  orderItemId?: string;
+  deliveryConfirmedAt?: string;
+  deliveryVerificationReference?: string;
+  publishedAt?: string;
+  versionHistory?: Array<{
+    at: string;
+    by: string;
+    role: string;
+    reason: string;
+    fieldsChanged: string[];
+    ratingBefore?: number;
+    ratingAfter?: number;
+    titleBefore?: string;
+    titleAfter?: string;
+    reviewTextBefore?: string;
+    reviewTextAfter?: string;
+  }>;
   status: ProductReviewStatus;
   moderationReason?: string;
   adminResponse?: {
