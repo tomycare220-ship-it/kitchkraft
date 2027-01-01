@@ -135,8 +135,6 @@ export default function App() {
   const [showCinematicIntro, setShowCinematicIntro] = useState(() =>
     document.documentElement.classList.contains('kk-intro-active')
   );
-  const [homeViewReady, setHomeViewReady] = useState(false);
-  const handleHomeViewReady = useCallback(() => setHomeViewReady(true), []);
   const [activeView, setActiveView] = useState<string>('home');
   const [viewParams, setViewParams] = useState<any>({});
   const [invoiceVerifyToken, setInvoiceVerifyToken] = useState<string | null>(() =>
@@ -144,7 +142,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!showCinematicIntro || !homeViewReady) return;
+    if (!showCinematicIntro) return;
 
     const intro = document.getElementById('kk-cinematic-intro');
     if (!intro) {
@@ -175,7 +173,7 @@ export default function App() {
       window.clearTimeout(exitTimer);
       if (removeTimer !== undefined) window.clearTimeout(removeTimer);
     };
-  }, [showCinematicIntro, homeViewReady]);
+  }, [showCinematicIntro]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1529,7 +1527,6 @@ export default function App() {
         <div key={activeView} className="kk-view-enter">
         {activeView === 'home' && (
           <HomeView
-            onReady={handleHomeViewReady}
             categories={categories}
             products={products}
             catalogLoaded={catalogLoaded}
