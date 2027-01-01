@@ -72,22 +72,71 @@
         display: grid;
         place-items: center;
         overflow: hidden;
-        background: #050505;
+        background:
+          radial-gradient(circle at 50% 48%, rgba(39, 49, 58, 0.42) 0, rgba(11, 15, 19, 0.86) 34%, #050607 72%);
         opacity: 1;
         transform: scale(1);
         transition: opacity 330ms ease, transform 330ms cubic-bezier(0.16, 1, 0.3, 1);
         perspective: 1000px;
+        isolation: isolate;
       }
 
       html:not(.kk-intro-active) #kk-cinematic-intro {
         display: none;
       }
 
-      #kk-cinematic-intro img {
+      #kk-cinematic-intro::before,
+      #kk-cinematic-intro::after {
+        content: "";
+        position: absolute;
+        pointer-events: none;
+        border-radius: 999px;
+      }
+
+      #kk-cinematic-intro::before {
+        width: 48%;
+        height: 1px;
+        left: -55%;
+        top: 49%;
+        z-index: 1;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.04), rgba(226, 231, 235, 0.82), transparent);
+        filter: blur(0.2px);
+        box-shadow: 0 0 18px rgba(226, 231, 235, 0.22);
+        transform: rotate(-8deg);
+        animation: kk-cinematic-metal-sweep 2500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      #kk-cinematic-intro::after {
+        width: 8px;
+        height: 8px;
+        left: calc(50% - 4px);
+        top: calc(50% - 4px);
+        z-index: 4;
+        background: rgba(255, 255, 255, 0.92);
+        box-shadow: 0 0 26px rgba(255, 255, 255, 0.88), 0 0 70px rgba(7, 131, 75, 0.28);
+        opacity: 0;
+      }
+
+      #kk-cinematic-intro.is-exiting::after {
+        animation: kk-cinematic-light-expansion 330ms cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+
+      .kk-cinematic-logo-wrap {
+        position: relative;
+        z-index: 3;
+        width: min(72vw, 360px);
+        aspect-ratio: 1;
+        display: grid;
+        place-items: center;
+        transform-style: preserve-3d;
+        animation: kk-cinematic-logo-wrap-reveal 2500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+
+      .kk-cinematic-logo-wrap img {
         position: relative;
         z-index: 1;
         display: block;
-        width: min(72vw, 360px);
+        width: 78%;
         max-height: 72vh;
         object-fit: contain;
         filter:
@@ -95,9 +144,53 @@
           drop-shadow(0 0 16px rgba(235, 240, 255, 0.16))
           drop-shadow(0 0 20px rgba(7, 131, 75, 0.2));
         transform-style: preserve-3d;
-        animation: kk-cinematic-logo-reveal 1500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+        animation: kk-cinematic-logo-light-sweep 2500ms cubic-bezier(0.16, 1, 0.3, 1) both;
         will-change: transform, opacity, filter;
       }
+
+      .kk-cinematic-ring {
+        position: absolute;
+        inset: 7%;
+        z-index: 0;
+        border: 1px solid rgba(220, 226, 232, 0.14);
+        border-top-color: rgba(255, 255, 255, 0.58);
+        border-right-color: rgba(171, 184, 194, 0.28);
+        border-radius: 50%;
+        box-shadow:
+          inset 0 0 12px rgba(255, 255, 255, 0.06),
+          0 0 18px rgba(185, 197, 206, 0.08);
+        opacity: 0;
+        transform: rotateX(68deg) rotateZ(-18deg) scale(0.76);
+        animation: kk-cinematic-ring-one 2500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+
+      .kk-cinematic-ring.ring-two {
+        inset: 14%;
+        border-width: 1px;
+        border-left-color: rgba(255, 255, 255, 0.48);
+        border-bottom-color: rgba(7, 131, 75, 0.18);
+        transform: rotateY(72deg) rotateZ(38deg) scale(0.72);
+        animation-name: kk-cinematic-ring-two;
+      }
+
+      .kk-cinematic-particle {
+        position: absolute;
+        z-index: 2;
+        width: 2px;
+        height: 2px;
+        border-radius: 50%;
+        background: rgba(236, 240, 243, 0.82);
+        box-shadow: 0 0 8px rgba(255, 255, 255, 0.5);
+        opacity: 0;
+        animation: kk-cinematic-particle-float 2500ms ease-out both;
+      }
+
+      .kk-cinematic-particle.p1 { left: 24%; top: 32%; animation-delay: 220ms; }
+      .kk-cinematic-particle.p2 { left: 72%; top: 27%; animation-delay: 420ms; }
+      .kk-cinematic-particle.p3 { left: 19%; top: 66%; animation-delay: 680ms; }
+      .kk-cinematic-particle.p4 { left: 78%; top: 63%; animation-delay: 520ms; }
+      .kk-cinematic-particle.p5 { left: 57%; top: 17%; animation-delay: 820ms; }
+      .kk-cinematic-particle.p6 { left: 36%; top: 78%; animation-delay: 760ms; }
 
       #kk-cinematic-intro.is-exiting {
         opacity: 0;
@@ -105,33 +198,91 @@
         pointer-events: none;
       }
 
-      @keyframes kk-cinematic-logo-reveal {
+      @keyframes kk-cinematic-metal-sweep {
+        0% { left: -55%; opacity: 0; }
+        18% { opacity: 0.3; }
+        48% { opacity: 0.88; }
+        100% { left: 108%; opacity: 0; }
+      }
+
+      @keyframes kk-cinematic-logo-wrap-reveal {
         0% {
           opacity: 0;
-          transform: translateZ(-80px) scale(0.72) rotateX(8deg);
-          filter: drop-shadow(0 0 0 rgba(7, 131, 75, 0));
+          transform: translateZ(-120px) scale(0.68) rotateX(10deg);
         }
-        66% {
+        24% { opacity: 1; }
+        70% {
           opacity: 1;
-          transform: translateZ(0) scale(1);
-          filter:
-            drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34))
-            drop-shadow(0 0 18px rgba(235, 240, 255, 0.18))
-            drop-shadow(0 0 22px rgba(7, 131, 75, 0.24));
+          transform: translateZ(18px) scale(1);
         }
-        82% {
+        88% {
           opacity: 1;
-          transform: translateZ(28px) scale(1.055);
+          transform: translateZ(52px) scale(1.09);
         }
         100% {
-          opacity: 1;
-          transform: translateZ(0) scale(1.025);
+          opacity: 0;
+          transform: translateZ(120px) scale(1.42);
         }
       }
 
+      @keyframes kk-cinematic-logo-light-sweep {
+        0% {
+          opacity: 0;
+          filter: drop-shadow(0 0 0 rgba(7, 131, 75, 0)) brightness(0.72);
+        }
+        24% {
+          opacity: 1;
+          filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34)) drop-shadow(0 0 18px rgba(235, 240, 255, 0.18)) brightness(1);
+        }
+        58% {
+          filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34)) drop-shadow(0 0 22px rgba(255, 255, 255, 0.28)) drop-shadow(0 0 26px rgba(7, 131, 75, 0.22)) brightness(1.12);
+        }
+        100% {
+          opacity: 1;
+          filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34)) drop-shadow(0 0 28px rgba(255, 255, 255, 0.24)) brightness(1);
+        }
+      }
+
+      @keyframes kk-cinematic-ring-one {
+        0% { opacity: 0; transform: rotateX(68deg) rotateZ(-18deg) scale(0.76); }
+        28% { opacity: 0.55; }
+        74% { opacity: 0.38; transform: rotateX(68deg) rotateZ(286deg) scale(1); }
+        100% { opacity: 0; transform: rotateX(68deg) rotateZ(340deg) scale(1.18); }
+      }
+
+      @keyframes kk-cinematic-ring-two {
+        0% { opacity: 0; transform: rotateY(72deg) rotateZ(38deg) scale(0.72); }
+        32% { opacity: 0.48; }
+        76% { opacity: 0.32; transform: rotateY(72deg) rotateZ(-260deg) scale(1.04); }
+        100% { opacity: 0; transform: rotateY(72deg) rotateZ(-315deg) scale(1.16); }
+      }
+
+      @keyframes kk-cinematic-particle-float {
+        0%, 18% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.4); }
+        42% { opacity: 0.72; }
+        76% { opacity: 0.42; transform: translate3d(5px, -10px, 30px) scale(1); }
+        100% { opacity: 0; transform: translate3d(10px, -18px, 52px) scale(0.6); }
+      }
+
+      @keyframes kk-cinematic-light-expansion {
+        0% { opacity: 0.9; transform: scale(1); }
+        100% { opacity: 0; transform: scale(120); }
+      }
+
       @media (max-width: 640px) {
-        #kk-cinematic-intro img {
+        .kk-cinematic-logo-wrap {
           width: min(76vw, 300px);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #kk-cinematic-intro,
+        #kk-cinematic-intro *,
+        #kk-cinematic-intro *::before,
+        #kk-cinematic-intro *::after {
+          animation-duration: 1ms !important;
+          animation-delay: 0ms !important;
+          transition-duration: 1ms !important;
         }
       }
     </style>
@@ -156,14 +307,24 @@
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased font-['Inter',sans-serif] selection:bg-blue-600 selection:text-white">
     <div id="kk-cinematic-intro" role="status" aria-label="KitchKraft Industries">
-      <img
-        src="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png"
-        alt="KitchKraft Industries Pvt. Ltd. official logo"
-        width="499"
-        height="499"
-        fetchpriority="high"
-        decoding="async"
-      />
+      <div class="kk-cinematic-logo-wrap" aria-hidden="true">
+        <span class="kk-cinematic-ring"></span>
+        <span class="kk-cinematic-ring ring-two"></span>
+        <span class="kk-cinematic-particle p1"></span>
+        <span class="kk-cinematic-particle p2"></span>
+        <span class="kk-cinematic-particle p3"></span>
+        <span class="kk-cinematic-particle p4"></span>
+        <span class="kk-cinematic-particle p5"></span>
+        <span class="kk-cinematic-particle p6"></span>
+        <img
+          src="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png"
+          alt="KitchKraft Industries Pvt. Ltd. official logo"
+          width="499"
+          height="499"
+          fetchpriority="high"
+          decoding="async"
+        />
+      </div>
     </div>
     <div id="root"></div>
     <!--

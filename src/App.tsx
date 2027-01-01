@@ -156,7 +156,7 @@ export default function App() {
 
     const startedAt = Number(document.documentElement.dataset.kkIntroStartedAt);
     const remainingRevealTime = Number.isFinite(startedAt)
-      ? Math.max(0, 1650 - (performance.now() - startedAt))
+      ? Math.max(0, 2500 - (performance.now() - startedAt))
       : 0;
     let removeTimer: number | undefined;
     const exitTimer = window.setTimeout(() => {
