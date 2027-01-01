@@ -10,6 +10,7 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/png" href="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png" />
+    <link rel="preload" as="image" href="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png" fetchpriority="high" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <!-- Preload ONLY the above-the-fold hero image (WebP 1600w variant, with original fallback) -->
@@ -72,13 +73,112 @@
         } catch (e) {}
       })();
     </script>
+    <style>
+      #kk-cinematic-intro {
+        position: fixed;
+        z-index: 99999;
+        inset: 0 auto 0 0;
+        width: 100vw;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: #050505;
+        opacity: 1;
+        transform: scale(1);
+        transition: opacity 330ms ease, transform 330ms cubic-bezier(0.16, 1, 0.3, 1);
+        perspective: 1000px;
+      }
+
+      html:not(.kk-intro-active) #kk-cinematic-intro {
+        display: none;
+      }
+
+      #kk-cinematic-intro img {
+        position: relative;
+        z-index: 1;
+        display: block;
+        width: min(72vw, 360px);
+        max-height: 72vh;
+        object-fit: contain;
+        filter:
+          drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34))
+          drop-shadow(0 0 16px rgba(235, 240, 255, 0.16))
+          drop-shadow(0 0 20px rgba(7, 131, 75, 0.2));
+        transform-style: preserve-3d;
+        animation: kk-cinematic-logo-reveal 1500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+        will-change: transform, opacity, filter;
+      }
+
+      #kk-cinematic-intro.is-exiting {
+        opacity: 0;
+        transform: scale(0.96);
+        pointer-events: none;
+      }
+
+      @keyframes kk-cinematic-logo-reveal {
+        0% {
+          opacity: 0;
+          transform: translateZ(-80px) scale(0.72) rotateX(8deg);
+          filter: drop-shadow(0 0 0 rgba(7, 131, 75, 0));
+        }
+        66% {
+          opacity: 1;
+          transform: translateZ(0) scale(1);
+          filter:
+            drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34))
+            drop-shadow(0 0 18px rgba(235, 240, 255, 0.18))
+            drop-shadow(0 0 22px rgba(7, 131, 75, 0.24));
+        }
+        82% {
+          opacity: 1;
+          transform: translateZ(28px) scale(1.055);
+        }
+        100% {
+          opacity: 1;
+          transform: translateZ(0) scale(1.025);
+        }
+      }
+
+      @media (max-width: 640px) {
+        #kk-cinematic-intro img {
+          width: min(76vw, 300px);
+        }
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var isHomepage = window.location.pathname === '/' || window.location.pathname === '/index.html';
+          var hasPlayed = window.sessionStorage.getItem('kk-cinematic-logo-intro-v1') === '1';
+          var prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          if (isHomepage && !hasPlayed) {
+            window.sessionStorage.setItem('kk-cinematic-logo-intro-v1', '1');
+            if (!prefersReducedMotion) {
+              document.documentElement.dataset.kkIntroStartedAt = String(performance.now());
+              document.documentElement.classList.add('kk-intro-active');
+            }
+          }
+        } catch (error) {
+          // If browser storage is unavailable, skip the optional intro rather than delay the page.
+        }
+      })();
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased font-['Inter',sans-serif] selection:bg-blue-600 selection:text-white">
+    <div id="kk-cinematic-intro" role="status" aria-label="KitchKraft Industries">
+      <img
+        src="/assets/aistudio/IMG-20220827-WA0004-removebg-preview_9e30a3a8.png"
+        alt="KitchKraft Industries Pvt. Ltd. official logo"
+        width="499"
+        height="499"
+        fetchpriority="high"
+        decoding="async"
+      />
+    </div>
     <div id="root"></div>
     <!--
-      No full-screen boot splash / preloader. The hero paints immediately from the app
-      shell; removing the fixed overlay guarantees the first paint is the real page
-      content (no blocking spinner covering the viewport).
+      The app shell renders beneath the optional one-time logo intro. No loading spinner
+      or content-shaped boot placeholder blocks the page.
     -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
