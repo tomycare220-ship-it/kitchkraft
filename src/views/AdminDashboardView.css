@@ -104,7 +104,7 @@
 }
 
 .kk-sidebar-green-heading:hover {
-  color: #f1f7ff !important;
+  color: #ff8a8a !important;
   background: rgba(30, 48, 70, 0.82) !important;
   border-color: rgba(103, 232, 249, 0.22) !important;
   transform: translateX(2px);
@@ -137,7 +137,7 @@
 }
 
 .kk-sidebar-submenu-item:hover {
-  color: #e7f3ff !important;
+  color: #ff6b6b !important;
   background: rgba(30, 48, 70, 0.62) !important;
   transform: translateX(2px);
 }
@@ -145,6 +145,7 @@
 .kk-sidebar-submenu-item-active {
   color: #d7fffb !important;
   background: rgba(13, 148, 136, 0.15) !important;
+  box-shadow: inset 2px 0 #57e6b1;
   border-color: rgba(45, 212, 191, 0.18) !important;
 }
 
@@ -154,7 +155,7 @@
 }
 
 .kk-sidebar-collapsed-item:hover {
-  color: #ecfeff !important;
+  color: #ff8a8a !important;
   background: rgba(45, 212, 191, 0.1) !important;
   border-color: rgba(45, 212, 191, 0.18);
 }
@@ -164,6 +165,39 @@
   background: linear-gradient(140deg, rgba(13, 148, 136, 0.32), rgba(14, 116, 144, 0.16)) !important;
   border-color: rgba(45, 212, 191, 0.28);
   box-shadow: 0 0 18px rgba(20, 184, 166, 0.12);
+}
+
+/* Document previews are intentionally isolated from the ERP dark theme. */
+.kk-admin-shell .kk-document-sheet,
+.kk-admin-shell .kk-document-sheet * {
+  color-scheme: light;
+}
+
+.kk-admin-shell .kk-document-sheet {
+  --document-bg: #ffffff;
+  --document-text: #111827;
+  --document-secondary-text: #4b5563;
+  --document-border: #d1d5db;
+  --document-heading: #111827;
+  background: #ffffff !important;
+  color: #111827 !important;
+  border-color: #d1d5db !important;
+}
+
+.kk-admin-shell .kk-document-sheet .text-slate-900,
+.kk-admin-shell .kk-document-sheet .text-slate-800,
+.kk-admin-shell .kk-document-sheet .text-slate-700,
+.kk-admin-shell .kk-document-sheet .text-slate-600,
+.kk-admin-shell .kk-document-sheet .text-slate-500,
+.kk-admin-shell .kk-document-sheet .text-slate-400,
+.kk-admin-shell .kk-document-sheet .text-black {
+  color: #111827 !important;
+}
+
+.kk-admin-shell .kk-document-sheet table,
+.kk-admin-shell .kk-document-sheet th,
+.kk-admin-shell .kk-document-sheet td {
+  border-color: var(--document-border) !important;
 }
 
 .kk-admin-main {

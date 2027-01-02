@@ -61,6 +61,7 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [removingPhoto, setRemovingPhoto] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -73,8 +74,10 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
 
   const [formState, setFormState] = useState({
     fullName: '',
+    email: '',
     phone: '',
     department: '',
+    designation: '',
     companyName: '',
     gstin: '',
   });
@@ -89,8 +92,10 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
     });
     setFormState({
       fullName: p.fullName || '',
+      email: p.email || '',
       phone: p.phone ?? p.mobile ?? '',
       department: p.department || '',
+      designation: p.designation || '',
       companyName: p.companyName || '',
       gstin: p.gstin || '',
     });
@@ -167,8 +172,10 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
   const isDirty = Boolean(
     profile &&
       (formState.fullName.trim() !== (profile.fullName || '').trim() ||
+        formState.email.trim().toLowerCase() !== (profile.email || '').trim().toLowerCase() ||
         formState.phone.trim() !== resolvedPhone.trim() ||
         formState.department.trim() !== (profile.department || '').trim() ||
+        formState.designation.trim() !== (profile.designation || '').trim() ||
         formState.companyName.trim() !== (profile.companyName || '').trim() ||
         formState.gstin.trim() !== (profile.gstin || '').trim())
   );
@@ -187,6 +194,7 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
     setActivity(res.activity || []);
     hydrateForm(res.profile);
     onProfileSyncedRef.current?.(res.profile);
+    setEditing(false);
     const msg = 'Profile photo saved and synced across your account.';
     setFeedback({ type: 'success', text: msg });
     onNotify?.(msg, 'success');
@@ -216,23 +224,36 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    const nextEmail = formState.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      const msg = 'Please enter a valid email address.';
+      setFeedback({ type: 'error', text: msg });
+      onNotify?.(msg, 'error');
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
       const payload: {
         fullName?: string;
+        email?: string;
         phone?: string;
         department?: string;
+        designation?: string;
         companyName?: string;
         gstin?: string;
       } = {
         fullName: formState.fullName.trim(),
+        email: formState.email.trim(),
       };
       if (!isCoreAdminRole) {
         payload.phone = formState.phone.trim();
       }
       if (profile.accountType === 'employee') {
         payload.department = formState.department.trim();
+        if (!isCoreAdminRole) {
+          payload.designation = formState.designation.trim();
+        }
       }
       if (profile.accountType === 'customer') {
         payload.companyName = formState.companyName.trim();
@@ -262,6 +283,7 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
   const handleCancelChanges = () => {
     if (!profile) return;
     hydrateForm(profile);
+    setEditing(false);
     setFeedback(null);
   };
 
@@ -495,10 +517,22 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
                 Update permitted profile details. Role, permissions, and account status are managed by Super Admin.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#07834B] shrink-0">
-              <span className={`w-2 h-2 rounded-full ${profile.isActive ? 'bg-[#07834B]' : 'bg-red-500'}`} />
-              {profile.isActive ? 'Active' : 'Inactive'}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#07834B]">
+                <span className={`w-2 h-2 rounded-full ${profile.isActive ? 'bg-[#07834B]' : 'bg-red-500'}`} />
+                {profile.isActive ? 'Active' : 'Inactive'}
+              </span>
+              {!editing && (
+                <button
+                  type="button"
+                  onClick={() => setEditing(true)}
+                  data-testid="my-profile-edit-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#07834B] text-[#07834B] bg-white text-xs font-semibold hover:bg-emerald-50 transition-colors cursor-pointer"
+                >
+                  Edit Profile
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -515,8 +549,13 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
                 value={formState.fullName}
                 onChange={(e) => setFormState((s) => ({ ...s, fullName: e.target.value }))}
                 required
+                readOnly={!editing}
                 placeholder="Enter full name"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-1 focus:ring-[#0B2D5C]"
+                className={`w-full px-3 py-2 rounded-lg border text-sm ${
+                  editing
+                    ? 'border-slate-300 text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-1 focus:ring-[#0B2D5C]'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 cursor-not-allowed'
+                }`}
               />
             </div>
 
@@ -554,13 +593,14 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
               </label>
               <input
                 type="text"
-                value={
-                  profile.designation && profile.designation !== profile.roleLabel
-                    ? `${profile.roleLabel} — ${profile.designation}`
-                    : profile.roleLabel
-                }
-                readOnly
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 cursor-not-allowed"
+                value={isCoreAdminRole ? profile.roleLabel : formState.designation}
+                onChange={(e) => setFormState((s) => ({ ...s, designation: e.target.value }))}
+                readOnly={!editing || isCoreAdminRole}
+                className={`w-full px-3 py-2 rounded-lg border text-sm ${
+                  editing && !isCoreAdminRole
+                    ? 'border-slate-300 text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-1 focus:ring-[#0B2D5C]'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 cursor-not-allowed'
+                }`}
               />
             </div>
 
@@ -589,9 +629,9 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
                 type="text"
                 value={formState.phone}
                 onChange={(e) => setFormState((s) => ({ ...s, phone: e.target.value }))}
-                readOnly={isCoreAdminRole}
+                readOnly={!editing || isCoreAdminRole}
                 className={`w-full px-3 py-2 rounded-lg border text-sm font-mono tabular-nums ${
-                  isCoreAdminRole
+                  !editing || isCoreAdminRole
                     ? 'border-slate-200 bg-slate-50 text-slate-700 cursor-not-allowed'
                     : 'border-slate-300 text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-1 focus:ring-[#0B2D5C]'
                 }`}
@@ -613,9 +653,17 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
               </label>
               <input
                 type="email"
-                value={profile.email || '—'}
-                readOnly
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 cursor-not-allowed"
+                value={formState.email}
+                onChange={(e) => setFormState((s) => ({ ...s, email: e.target.value }))}
+                required
+                placeholder="Enter email address"
+                autoComplete="email"
+                readOnly={!editing || profile.accountType !== 'employee'}
+                className={`w-full px-3 py-2 rounded-lg border text-sm ${
+                  editing && profile.accountType === 'employee'
+                    ? 'border-slate-300 text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-2 focus:ring-[#0B2D5C]/30'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 cursor-not-allowed'
+                }`}
               />
             </div>
 
@@ -631,9 +679,9 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
                 type="text"
                 value={formState.department}
                 onChange={(e) => setFormState((s) => ({ ...s, department: e.target.value }))}
-                readOnly={profile.accountType !== 'employee'}
+                readOnly={!editing || profile.accountType !== 'employee'}
                 className={`w-full px-3 py-2 rounded-lg border text-sm ${
-                  profile.accountType === 'employee'
+                  editing && profile.accountType === 'employee'
                     ? 'border-slate-300 text-slate-900 focus:outline-none focus:border-[#0B2D5C] focus:ring-1 focus:ring-[#0B2D5C]'
                     : 'border-slate-200 bg-slate-50 text-slate-700 cursor-not-allowed'
                 }`}
@@ -688,7 +736,7 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
             <button
               type="button"
               onClick={handleCancelChanges}
-              disabled={!isDirty || saving}
+              disabled={!editing || !isDirty || saving}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -696,7 +744,7 @@ export const MyProfilePanel: React.FC<MyProfilePanelProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!isDirty || saving}
+              disabled={!editing || !isDirty || saving}
               data-testid="my-profile-save-btn"
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#07834B] text-white text-xs font-semibold hover:bg-[#066d3e] transition-colors cursor-pointer disabled:opacity-50"
             >

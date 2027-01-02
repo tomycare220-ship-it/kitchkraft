@@ -102,6 +102,7 @@ test('sanitizeSelfProfileUpdate strips forbidden privilege-escalation fields', (
   const sanitized = sanitizeSelfProfileUpdate(
     {
       fullName: 'Vikram Singh Rajput',
+      email: '  Vikram@RoyalSpice.IN ',
       phone: '+91 98790 54321',
       companyName: 'Royal Spice Hospitality',
       role: 'super_admin',
@@ -114,6 +115,7 @@ test('sanitizeSelfProfileUpdate strips forbidden privilege-escalation fields', (
   );
 
   assert.equal(sanitized.fullName, 'Vikram Singh Rajput');
+  assert.equal(sanitized.email, 'vikram@royalspice.in');
   assert.equal(sanitized.companyName, 'Royal Spice Hospitality');
   assert.equal(sanitized.rejectedFields.includes('role'), true);
   assert.equal(sanitized.rejectedFields.includes('isActive'), true);

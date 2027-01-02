@@ -569,12 +569,48 @@ export class UserProfileService {
       }
       // Preserve official role contact numbers for core admin accounts
       if (!isCore && clean.phone !== undefined && clean.phone !== emp.mobile) {
-        emp.mobile = clean.phone;
+        const nextPhone = clean.phone.replace(/[^0-9+() -]/g, '').trim();
+        if (nextPhone && !/^[+]?[\d][\d ()-]{7,19}$/.test(nextPhone)) {
+          throw new Error('Please enter a valid mobile number.');
+        }
+        const data = this.deps.getData();
+        const duplicatePhone = [
+          ...(data.employees || []).filter((item) => item.id !== emp.id).map((item) => item.mobile),
+          ...(data.staffMembers || []).map((item) => item.mobile),
+          ...(data.customers || []).map((item) => item.phone),
+        ].some((phone) => String(phone || '').replace(/\D/g, '') === nextPhone.replace(/\D/g, '') && nextPhone.replace(/\D/g, '').length > 0);
+        if (duplicatePhone) {
+          throw new Error('Another account already uses this mobile number.');
+        }
+        emp.mobile = nextPhone;
         changedFields.push('Mobile Number');
       }
       if (clean.department !== undefined && clean.department !== emp.department) {
         emp.department = clean.department;
         changedFields.push('Department');
+      }
+      if (!isCore && clean.designation !== undefined && clean.designation !== emp.designation) {
+        emp.designation = clean.designation;
+        changedFields.push('Designation');
+      }
+      if (clean.email !== undefined) {
+        const nextEmail = clean.email.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          throw new Error('Please enter a valid email address.');
+        }
+        const data = this.deps.getData();
+        const duplicate = [
+          ...(data.employees || []).filter((item) => item.id !== emp.id).map((item) => item.email),
+          ...(data.staffMembers || []).map((item) => item.email || ''),
+          ...(data.customers || []).map((item) => item.email),
+        ].some((email) => String(email || '').trim().toLowerCase() === nextEmail);
+        if (duplicate) {
+          throw new Error('Another account already uses this email address.');
+        }
+        if (nextEmail !== String(emp.email || '').trim().toLowerCase()) {
+          emp.email = nextEmail;
+          changedFields.push('Email');
+        }
       }
       emp.updatedAt = now;
     } else if (found.type === 'staff') {

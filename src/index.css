@@ -1320,13 +1320,22 @@
   }
 
   #kk-document-print-root,
-  #kk-document-print-root * {
+  #kk-document-print-root *,
+  #kk-invoice-builder-preview,
+  #kk-invoice-builder-preview *,
+  #kk-quotation-builder-preview,
+  #kk-quotation-builder-preview *,
+  #kk-studio-live-preview,
+  #kk-studio-live-preview * {
     visibility: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  #kk-document-print-root {
+  #kk-document-print-root,
+  #kk-invoice-builder-preview,
+  #kk-quotation-builder-preview,
+  #kk-studio-live-preview {
     position: fixed !important;
     inset: 0 !important;
     width: 100% !important;
@@ -1340,21 +1349,41 @@
     z-index: 99999 !important;
   }
 
-  #kk-document-print-root table {
+  #kk-document-print-root table,
+  #kk-invoice-builder-preview table,
+  #kk-quotation-builder-preview table,
+  #kk-studio-live-preview table,
+  .kk-document-sheet table {
     border-collapse: collapse !important;
     width: 100% !important;
   }
 
-  #kk-document-print-root thead {
+  #kk-document-print-root thead,
+  #kk-invoice-builder-preview thead,
+  #kk-quotation-builder-preview thead,
+  #kk-studio-live-preview thead,
+  .kk-document-sheet thead {
     display: table-header-group !important;
   }
 
-  #kk-document-print-root tfoot {
+  #kk-document-print-root tfoot,
+  #kk-invoice-builder-preview tfoot,
+  #kk-quotation-builder-preview tfoot,
+  #kk-studio-live-preview tfoot,
+  .kk-document-sheet tfoot {
     display: table-footer-group !important;
   }
 
   #kk-document-print-root tr,
-  #kk-document-print-root .kk-avoid-break {
+  #kk-document-print-root .kk-avoid-break,
+  #kk-invoice-builder-preview tr,
+  #kk-invoice-builder-preview .kk-avoid-break,
+  #kk-quotation-builder-preview tr,
+  #kk-quotation-builder-preview .kk-avoid-break,
+  #kk-studio-live-preview tr,
+  #kk-studio-live-preview .kk-avoid-break,
+  .kk-document-sheet tr,
+  .kk-document-sheet .kk-avoid-break {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }

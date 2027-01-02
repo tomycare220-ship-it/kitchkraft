@@ -209,9 +209,11 @@ export async function downloadInvoicePdf(params: {
 
   // 1. TOP TITLE BAR (Subtle Corporate Purple Accent)
   const titleBarH = 12;
-  doc.setFillColor(...purpleRgb);
+  doc.setFillColor(248, 250, 252);
   doc.rect(margin, y, contentW, titleBarH, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.setDrawColor(...borderRgb);
+  doc.rect(margin, y, contentW, titleBarH, 'S');
+  doc.setTextColor(...navyRgb);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.text((template.title || 'TAX INVOICE').toUpperCase(), margin + 4, y + 7.8);
@@ -314,9 +316,11 @@ export async function downloadInvoicePdf(params: {
   // 3. BILLED TO & CONSIGNEE SECTION HEADERS (Deep Navy Blue)
   const halfW = contentW / 2;
   const secHeaderH = 5.8;
-  doc.setFillColor(...navyRgb);
+  doc.setFillColor(...tableHeaderBgRgb);
   doc.rect(margin, y, contentW, secHeaderH, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.setDrawColor(...borderRgb);
+  doc.rect(margin, y, contentW, secHeaderH, 'S');
+  doc.setTextColor(...tableHeaderTextRgb);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
   doc.text('DETAILS OF RECEIVER (BILLED TO)', margin + 2.5, y + 4);
@@ -636,9 +640,9 @@ export async function downloadInvoicePdf(params: {
   doc.line(margin + leftW, y, margin + leftW, y + termsBlockH);
 
   // Terms Header bar on left
-  doc.setFillColor(...navyRgb);
+  doc.setFillColor(...tableHeaderBgRgb);
   doc.rect(margin, y, leftW, 5.4, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(...tableHeaderTextRgb);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.4);
   doc.text('TERMS & CONDITIONS', margin + 2.5, y + 3.7);

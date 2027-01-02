@@ -5438,8 +5438,10 @@ export const api = {
 
   async updateMyProfile(payload: {
     fullName?: string;
+    email?: string;
     phone?: string;
     department?: string;
+    designation?: string;
     companyName?: string;
     gstin?: string;
   }): Promise<{ profile: UnifiedUserProfile; activity: UserActivityLogEntry[] }> {

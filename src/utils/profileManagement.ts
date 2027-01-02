@@ -205,8 +205,10 @@ export function isAdminRole(role?: string): boolean {
  */
 export interface SanitizedSelfProfileUpdate {
   fullName?: string;
+  email?: string;
   phone?: string;
   department?: string;
+  designation?: string;
   companyName?: string;
   gstin?: string;
   rejectedFields: string[];
@@ -252,6 +254,10 @@ export function sanitizeSelfProfileUpdate(
     if (trimmed) result.fullName = trimmed;
   }
 
+  if (typeof rawBody.email === 'string') {
+    result.email = rawBody.email.trim().toLowerCase().slice(0, 120);
+  }
+
   if (typeof rawBody.phone === 'string') {
     result.phone = rawBody.phone.trim().slice(0, 30);
   } else if (typeof rawBody.mobile === 'string') {
@@ -261,6 +267,9 @@ export function sanitizeSelfProfileUpdate(
   if (accountType === 'employee' || accountType === 'staff') {
     if (typeof rawBody.department === 'string') {
       result.department = rawBody.department.trim().slice(0, 80);
+    }
+    if (typeof rawBody.designation === 'string') {
+      result.designation = rawBody.designation.trim().slice(0, 80);
     }
   }
 

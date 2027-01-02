@@ -650,7 +650,7 @@ export const DocumentSheetRenderer: React.FC<DocumentSheetRendererProps> = ({
     return (
       <div
         id={printRootId}
-        className="bg-white text-slate-900 mx-auto w-full"
+        className="kk-document-sheet bg-white text-slate-900 mx-auto w-full"
         style={{
           fontFamily: fontStack,
           fontSize: `${template.fontSizePx || 11}px`,
@@ -1023,7 +1023,7 @@ export const DocumentSheetRenderer: React.FC<DocumentSheetRendererProps> = ({
   return (
     <div
       id={printRootId}
-      className="bg-white text-slate-900 mx-auto w-full"
+      className="kk-document-sheet bg-white text-slate-900 mx-auto w-full"
       style={{
         fontFamily: fontStack,
         fontSize: `${template.fontSizePx || 11}px`,
